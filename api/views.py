@@ -1,13 +1,19 @@
 from rest_framework import viewsets, status
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework.pagination import PageNumberPagination
 from django.contrib.gis.geos import GEOSGeometry
 from django.views.generic import TemplateView
 from django.db.models import Count, Q
+from django.http import HttpResponse, Http404
+from django.views.decorators.cache import cache_control
+from django.views.decorators.http import require_http_methods
 from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel
 from .serializers import (
     TelepacParcelleSerializer,
     ZoneAnalyseSerializer,
+    ZoneAnalyseSimpleSerializer,
     ZoneAnalyseCreateSerializer,
     AnalyseCultureSerializer,
     BandeSentinelSerializer
@@ -24,10 +30,19 @@ from .tasks import (
     train_model_task
 )
 from celery.result import AsyncResult
+from config import celery_app
 from .utils import get_reference_year, get_years_window
+from .codes_cultures import get_codes_cultures_mapping
+
+
+class StandardResultsSetPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = 'page_size'
+    max_page_size = 100
 
 
 class TelepacParcelleViewSet(viewsets.ReadOnlyModelViewSet):
+    pagination_class = StandardResultsSetPagination
     queryset = TelepacParcelle.objects.all()
     serializer_class = TelepacParcelleSerializer
 
@@ -120,12 +135,20 @@ class TelepacParcelleViewSet(viewsets.ReadOnlyModelViewSet):
 class ZoneAnalyseViewSet(viewsets.ModelViewSet):
     queryset = ZoneAnalyse.objects.all()
     serializer_class = ZoneAnalyseSerializer
-    pagination_class = None  # Désactiver la pagination pour cette vue
+    pagination_class = StandardResultsSetPagination
+
+    def get_queryset(self):
+        """Optimiser les requêtes - pas de prefetch pour la liste"""
+        return ZoneAnalyse.objects.all()
 
     def get_serializer_class(self):
         if self.action == 'create':
             return ZoneAnalyseCreateSerializer
+        elif self.action == 'list':
+            # Utiliser le serializer simplifié pour la liste (sans analyses_parcelles)
+            return ZoneAnalyseSimpleSerializer
         return ZoneAnalyseSerializer
+
 
     def create(self, request, *args, **kwargs):
         """Créer une zone et retourner la réponse avec le serializer de lecture"""
@@ -251,6 +274,148 @@ class ZoneAnalyseViewSet(viewsets.ModelViewSet):
         
         return Response(resultat, status=status.HTTP_200_OK)
     
+    @action(detail=True, methods=['get'])
+    def analyses_incompletes(self, request, pk=None):
+        """Détecte les analyses incomplètes pour cette zone"""
+        zone = self.get_object()
+        annee = request.query_params.get('annee')
+        
+        try:
+            annee_int = int(annee) if annee else None
+        except ValueError:
+            return Response(
+                {'error': 'Le paramètre annee doit être un entier'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Récupérer toutes les analyses de la zone
+        analyses = AnalyseCulture.objects.filter(zone=zone)
+        if annee_int:
+            analyses = analyses.filter(annee=annee_int)
+        
+        analyses_incompletes = []
+        for analyse in analyses:
+            # Une analyse est incomplète si :
+            # - Elle n'a pas de bandes téléchargées
+            # - Elle n'a pas de libelle_culture (pas d'identification)
+            # - Elle a une progression indiquant qu'elle est interrompue
+            is_incomplete = False
+            raisons = []
+            
+            if analyse.bandes.count() == 0:
+                is_incomplete = True
+                raisons.append('pas_de_bandes')
+            
+            if not analyse.libelle_culture:
+                is_incomplete = True
+                raisons.append('pas_d_identification')
+            
+            # Vérifier la progression dans la zone
+            if zone.analyse_progress:
+                progress = zone.analyse_progress.get(str(analyse.annee), {})
+                if progress.get('status') == 'interrompu':
+                    is_incomplete = True
+                    raisons.append('interrompu')
+            
+            if is_incomplete:
+                analyses_incompletes.append({
+                    'analyse_id': analyse.id,
+                    'parcelle_id': analyse.parcelle.id if analyse.parcelle else None,
+                    'parcelle_code': analyse.parcelle.code_parcelle if analyse.parcelle else None,
+                    'annee': analyse.annee,
+                    'raisons': raisons,
+                    'bandes_count': analyse.bandes.count(),
+                    'has_libelle': bool(analyse.libelle_culture)
+                })
+        
+        return Response({
+            'zone_id': zone.id,
+            'zone_nom': zone.nom or f'Zone {zone.id}',
+            'annee': annee_int,
+            'analyses_incompletes': analyses_incompletes,
+            'total_incompletes': len(analyses_incompletes),
+            'total_analyses': analyses.count()
+        }, status=status.HTTP_200_OK)
+    
+    @action(detail=True, methods=['post'])
+    def reprendre_analyse(self, request, pk=None):
+        """Reprend une analyse interrompue là où elle s'est arrêtée"""
+        zone = self.get_object()
+        annees = request.data.get('annees')
+        if not annees:
+            annees = [request.data.get('annee')] if request.data.get('annee') else None
+        
+        if not annees:
+            return Response(
+                {'error': 'Le paramètre annees ou annee est requis'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        utiliser_api = request.data.get('utiliser_api', True)
+        force = request.data.get('force', False)
+        async_mode = request.data.get('async', True)
+        
+        try:
+            if async_mode:
+                # Lancer les tâches Celery en mode reprise
+                task_ids = []
+                for annee in annees:
+                    task = analyser_zone_task.delay(
+                        zone.id, 
+                        annee, 
+                        force=force, 
+                        utiliser_api=utiliser_api,
+                        resume=True  # Mode reprise
+                    )
+                    task_ids.append({
+                        'annee': annee,
+                        'task_id': task.id,
+                        'status': 'pending',
+                        'resume': True
+                    })
+                
+                return Response({
+                    'zone': ZoneAnalyseSerializer(zone, context={'request': request}).data,
+                    'tasks': task_ids,
+                    'message': f'Reprise de l\'analyse lancée en arrière-plan pour {len(annees)} année(s)',
+                    'async': True,
+                    'resume': True
+                }, status=status.HTTP_202_ACCEPTED)
+            else:
+                # Mode synchrone (pour compatibilité)
+                service = CultureIdentificationService()
+                all_analyses = []
+                
+                for annee in annees:
+                    # Récupérer la progression
+                    progress = zone.analyse_progress.get(str(annee), {}) if zone.analyse_progress else {}
+                    parcelles_traitees = set(progress.get('parcelles_traitees', []))
+                    
+                    analyses = service.analyser_zone(
+                        zone, 
+                        annee, 
+                        force=force, 
+                        utiliser_api=utiliser_api,
+                        resume=True,
+                        parcelles_traitees=parcelles_traitees
+                    )
+                    all_analyses.extend([AnalyseCultureSerializer(a, context={'request': request}).data for a in analyses])
+                
+                zone.refresh_from_db()
+                
+                return Response({
+                    'zone': ZoneAnalyseSerializer(zone, context={'request': request}).data,
+                    'analyses': all_analyses,
+                    'total_analyses': len(all_analyses),
+                    'async': False,
+                    'resume': True
+                }, status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response(
+                {'error': str(e)},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
     @action(detail=True, methods=['post'])
     def synchroniser_parcelles(self, request, pk=None):
         """Synchronise et enregistre toutes les parcelles de la zone depuis l'API Carto IGN (via Celery)"""
@@ -334,10 +499,31 @@ class ZoneAnalyseViewSet(viewsets.ModelViewSet):
                 }
                 resultats.append(resultat)
             
+            # Pagination manuelle pour cet endpoint
+            paginator = StandardResultsSetPagination()
+            page = int(request.query_params.get('page', 1))
+            page_size = int(request.query_params.get('page_size', paginator.page_size))
+            
+            total = len(resultats)
+            start = (page - 1) * page_size
+            end = start + page_size
+            paginated_results = resultats[start:end]
+            
+            # Construire la réponse paginée
+            next_url = None
+            previous_url = None
+            if end < total:
+                next_url = f"{request.build_absolute_uri()}?page={page + 1}&page_size={page_size}"
+            if start > 0:
+                previous_url = f"{request.build_absolute_uri()}?page={page - 1}&page_size={page_size}"
+            
             return Response({
+                'count': total,
+                'next': next_url,
+                'previous': previous_url,
                 'zone': ZoneAnalyseSerializer(zone, context={'request': request}).data,
-                'parcelles': resultats,
-                'total': len(resultats),
+                'parcelles': paginated_results,
+                'total': total,
                 'async': False
             }, status=status.HTTP_200_OK)
     
@@ -346,6 +532,7 @@ class ZoneAnalyseViewSet(viewsets.ModelViewSet):
 class AnalyseCultureViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = AnalyseCulture.objects.all()
     serializer_class = AnalyseCultureSerializer
+    pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -579,18 +766,379 @@ class AnalyseCultureViewSet(viewsets.ReadOnlyModelViewSet):
 class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = BandeSentinel.objects.all()
     serializer_class = BandeSentinelSerializer
+    pagination_class = StandardResultsSetPagination
+
+    def get_serializer_class(self):
+        """Utiliser un serializer minimal si le paramètre 'minimal' est présent"""
+        if self.request.query_params.get('minimal') == 'true':
+            from .serializers import BandeSentinelMinimalSerializer
+            return BandeSentinelMinimalSerializer
+        return BandeSentinelSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        """Optimiser avec select_related et filtres"""
+        # Si minimal, ne pas charger les relations inutiles
+        if self.request.query_params.get('minimal') == 'true':
+            queryset = BandeSentinel.objects.only('id', 'nom_bande', 'date_debut', 'date_fin', 'metadata')
+        else:
+            queryset = BandeSentinel.objects.select_related('analyse__parcelle').all()
+        
         analyse_id = self.request.query_params.get('analyse')
+        zone_id = self.request.query_params.get('zone_id')
         nom_bande = self.request.query_params.get('nom_bande')
+        date_debut = self.request.query_params.get('date_debut')
+        date_fin = self.request.query_params.get('date_fin')
         
         if analyse_id:
             queryset = queryset.filter(analyse_id=analyse_id)
+        if zone_id:
+            queryset = queryset.filter(analyse__zone_id=zone_id)
         if nom_bande:
             queryset = queryset.filter(nom_bande=nom_bande)
+        if date_debut:
+            queryset = queryset.filter(date_debut__gte=date_debut)
+        if date_fin:
+            queryset = queryset.filter(date_fin__lte=date_fin)
         
         return queryset
+    
+    def list(self, request, *args, **kwargs):
+        """Désactiver la pagination si minimal=true pour éviter les appels multiples"""
+        if request.query_params.get('minimal') == 'true':
+            self.pagination_class = None
+        return super().list(request, *args, **kwargs)
+
+
+@api_view(['GET'])
+@require_http_methods(['GET', 'HEAD'])
+@cache_control(max_age=3600, public=True)
+def bande_tile_view(request, bande_id, z, x, y):
+    """
+    Service de tuiles XYZ pour les bandes Sentinel avec normalisation optionnelle
+    Format: /api/bandes/{id}/tile/{z}/{x}/{y}.png?normalize=true&min=0&max=255
+    """
+    try:
+        bande = BandeSentinel.objects.select_related('analyse').get(pk=bande_id)
+    except BandeSentinel.DoesNotExist:
+        raise Http404("Bande non trouvée")
+    
+    if not bande.fichier:
+        raise Http404("Fichier de bande non disponible")
+    
+    try:
+        from PIL import Image
+        import math
+        import io
+        import numpy as np
+        
+        # Récupérer les paramètres de normalisation
+        normalize = request.query_params.get('normalize', 'false').lower() == 'true'
+        min_val = request.query_params.get('min')
+        max_val = request.query_params.get('max')
+        
+        # Récupérer le bbox de la bande depuis les métadonnées
+        metadata = bande.metadata or {}
+        bbox = metadata.get('bbox')
+        if not bbox or len(bbox) != 4:
+            raise Http404("Bbox non disponible pour cette bande")
+        
+        minx, miny, maxx, maxy = bbox
+        
+        # Calculer le bbox de la tuile en coordonnées géographiques (format XYZ)
+        def num2deg(xtile, ytile, zoom):
+            """Convertit les coordonnées de tuile XYZ en coordonnées géographiques"""
+            n = 2.0 ** zoom
+            lon_deg = xtile / n * 360.0 - 180.0
+            lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * ytile / n)))
+            lat_deg = math.degrees(lat_rad)
+            return lon_deg, lat_deg
+        
+        # Calculer le bbox de la tuile demandée
+        tile_min_lon, tile_max_lat = num2deg(x, y, z)
+        tile_max_lon, tile_min_lat = num2deg(x + 1, y + 1, z)
+        
+        # Charger l'image source
+        img_path = bande.fichier.path
+        img = Image.open(img_path)
+        img_width, img_height = img.size
+        
+        # Calculer les coordonnées pixel correspondant au bbox de la tuile
+        def lon_to_pixel(lon, img_w, bbox_minx, bbox_maxx):
+            return int((lon - bbox_minx) / (bbox_maxx - bbox_minx) * img_w)
+        
+        def lat_to_pixel(lat, img_h, bbox_miny, bbox_maxy):
+            # Inverser car l'origine Y est en haut pour les images
+            return int((bbox_maxy - lat) / (bbox_maxy - bbox_miny) * img_h)
+        
+        # Calculer la zone à découper dans l'image source
+        x1 = max(0, lon_to_pixel(tile_min_lon, img_width, minx, maxx))
+        x2 = min(img_width, lon_to_pixel(tile_max_lon, img_width, minx, maxx))
+        y1 = max(0, lat_to_pixel(tile_max_lat, img_height, miny, maxy))
+        y2 = min(img_height, lat_to_pixel(tile_min_lat, img_height, miny, maxy))
+        
+        # Vérifier que la zone est valide
+        if x2 <= x1 or y2 <= y1:
+            # Tuile en dehors de l'image, retourner une tuile transparente
+            tile_img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+        else:
+            # Découper la zone de l'image source
+            cropped = img.crop((x1, y1, x2, y2))
+            
+            # Redimensionner à 256x256 (taille standard des tuiles)
+            tile_img = cropped.resize((256, 256), Image.Resampling.LANCZOS)
+            
+            # Appliquer la normalisation si demandée
+            if normalize and min_val is not None and max_val is not None:
+                try:
+                    min_n = float(min_val)
+                    max_n = float(max_val)
+                    if max_n > min_n:
+                        # Convertir en numpy array pour la normalisation
+                        img_array = np.array(tile_img, dtype=np.float32)
+                        
+                        # Normaliser chaque canal (R, G, B)
+                        for c in range(3):  # R, G, B seulement (pas alpha)
+                            channel = img_array[:, :, c]
+                            # Normaliser entre 0 et 1 puis appliquer dégradé vert-rouge
+                            normalized = np.clip((channel - min_n) / (max_n - min_n), 0, 1)
+                            
+                            # Appliquer dégradé vert (0) -> jaune -> rouge (1)
+                            # Vert à jaune (0-0.5): R augmente, G=255, B=0
+                            # Jaune à rouge (0.5-1): R=255, G diminue, B=0
+                            mask_low = normalized < 0.5
+                            mask_high = normalized >= 0.5
+                            
+                            if c == 0:  # R
+                                img_array[:, :, 0] = np.where(mask_low, normalized * 2 * 255, 255)
+                            elif c == 1:  # G
+                                img_array[:, :, 1] = np.where(mask_low, 255, (1 - (normalized - 0.5) * 2) * 255)
+                            elif c == 2:  # B
+                                img_array[:, :, 2] = 0
+                        
+                        # Convertir back en Image
+                        tile_img = Image.fromarray(np.clip(img_array, 0, 255).astype(np.uint8))
+                except (ValueError, TypeError) as e:
+                    # En cas d'erreur, retourner l'image sans normalisation
+                    pass
+        
+        # Convertir en PNG et retourner
+        output = io.BytesIO()
+        tile_img.save(output, format='PNG')
+        output.seek(0)
+        
+        response = HttpResponse(output.read(), content_type='image/png')
+        response['Cache-Control'] = 'public, max-age=3600'
+        return response
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise Http404(f"Erreur lors de la génération de la tuile: {str(e)}")
+
+
+@api_view(['GET'])
+def bande_tilejson_view(request, bande_id):
+    """
+    Retourne le TileJSON pour une bande (compatible Mapbox)
+    """
+    try:
+        bande = BandeSentinel.objects.select_related('analyse').get(pk=bande_id)
+    except BandeSentinel.DoesNotExist:
+        return Response({'error': 'Bande non trouvée'}, status=status.HTTP_404_NOT_FOUND)
+    
+    metadata = bande.metadata or {}
+    bbox = metadata.get('bbox', [-180, -90, 180, 90])
+    
+    # Construire l'URL de base pour les tuiles
+    base_url = request.build_absolute_uri(f'/api/bandes/{bande_id}/tile/{{z}}/{{x}}/{{y}}.png')
+    
+    tilejson = {
+        'tilejson': '3.0.0',
+        'name': f'Bande {bande.nom_bande} - {bande.date_debut}',
+        'description': f'Bande Sentinel {bande.nom_bande}',
+        'version': '1.0.0',
+        'attribution': 'Sentinel Hub',
+        'scheme': 'xyz',
+        'tiles': [base_url],
+        'minzoom': 0,
+        'maxzoom': 18,
+        'bounds': bbox,  # [minx, miny, maxx, maxy]
+        'center': [(bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2, 10]
+    }
+    
+    return Response(tilejson)
+
+
+@api_view(['GET'])
+def bandes_minimal_list_view(request):
+    """
+    Endpoint optimisé pour retourner seulement les IDs et bbox des bandes filtrées
+    Sans pagination pour éviter les appels multiples
+    """
+    zone_id = request.query_params.get('zone_id')
+    nom_bande = request.query_params.get('nom_bande')
+    date_debut = request.query_params.get('date_debut')
+    date_fin = request.query_params.get('date_fin')
+    date_exacte = request.query_params.get('date')  # Date exacte au format YYYY-MM-DD
+    
+    if not zone_id or not nom_bande:
+        return Response(
+            {'error': 'zone_id et nom_bande sont requis'}, 
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    queryset = BandeSentinel.objects.only('id', 'nom_bande', 'date_debut', 'date_fin', 'metadata')
+    queryset = queryset.filter(analyse__zone_id=zone_id, nom_bande=nom_bande)
+    
+    # Si date_exacte est fournie, filtrer par date exacte (jour)
+    if date_exacte:
+        from datetime import datetime
+        try:
+            date_obj = datetime.strptime(date_exacte, '%Y-%m-%d').date()
+            # date_debut est déjà un DateField, inutile de passer par __date
+            queryset = queryset.filter(date_debut=date_obj)
+        except ValueError:
+            return Response(
+                {'error': 'Format de date invalide. Utilisez YYYY-MM-DD'}, 
+                status=status.HTTP_400_BAD_REQUEST
+            )
+    else:
+        # Sinon, utiliser les filtres de plage
+        if date_debut:
+            queryset = queryset.filter(date_debut__gte=date_debut)
+        if date_fin:
+            queryset = queryset.filter(date_fin__lte=date_fin)
+    
+    # Retourner seulement les données nécessaires
+    result = []
+    for bande in queryset:
+        metadata = bande.metadata or {}
+        bbox = metadata.get('bbox')
+        if bbox and isinstance(bbox, list) and len(bbox) == 4:
+            result.append({
+                'id': bande.id,
+                'nom_bande': bande.nom_bande,
+                'date_debut': bande.date_debut.isoformat() if bande.date_debut else None,
+                'date_fin': bande.date_fin.isoformat() if bande.date_fin else None,
+                'metadata': {
+                    'bbox': bbox
+                }
+            })
+    
+    return Response({
+        'results': result,
+        'count': len(result)
+    })
+
+
+@api_view(['GET'])
+def bandes_stats_view(request):
+    """
+    Endpoint pour récupérer les statistiques (min/max/moyenne) des bandes filtrées
+    Utile pour l'histogramme et la normalisation
+    """
+    zone_id = request.query_params.get('zone_id')
+    nom_bande = request.query_params.get('nom_bande')
+    date_exacte = request.query_params.get('date')
+    
+    if not zone_id or not nom_bande:
+        return Response(
+            {'error': 'zone_id et nom_bande sont requis'}, 
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    queryset = BandeSentinel.objects.only('id', 'nom_bande', 'date_debut', 'date_fin', 'metadata', 'fichier')
+    queryset = queryset.filter(analyse__zone_id=zone_id, nom_bande=nom_bande)
+    
+    # Filtrer par date si fournie
+    if date_exacte:
+        from datetime import datetime
+        try:
+            date_obj = datetime.strptime(date_exacte, '%Y-%m-%d').date()
+            # date_debut est un DateField, filtrer directement sans __date
+            queryset = queryset.filter(date_debut=date_obj)
+        except ValueError:
+            return Response(
+                {'error': 'Format de date invalide. Utilisez YYYY-MM-DD'}, 
+                status=status.HTTP_400_BAD_REQUEST
+            )
+    
+    # Calculer les statistiques pour toutes les bandes
+    all_pixels = []
+    result_stats = []
+    
+    for bande in queryset:
+        if not bande.fichier:
+            continue
+            
+        try:
+            from PIL import Image
+            import numpy as np
+            
+            img_path = bande.fichier.path
+            img = Image.open(img_path)
+            img_array = np.array(img)
+            
+            # Si l'image a un canal alpha, ignorer les pixels transparents
+            bande_pixels = None
+            if len(img_array.shape) == 3:
+                if img_array.shape[2] == 4:
+                    alpha = img_array[:, :, 3]
+                    valid_mask = alpha > 0
+                    if np.any(valid_mask):
+                        # Prendre seulement les pixels valides (non transparents)
+                        rgb_data = img_array[:, :, :3][valid_mask]
+                        # Convertir en niveaux de gris pour les statistiques
+                        bande_pixels = np.mean(rgb_data, axis=1).astype(np.uint8)
+                        all_pixels.extend(bande_pixels.tolist())
+                else:
+                    # Pas d'alpha, prendre tous les pixels
+                    bande_pixels = np.mean(img_array, axis=2).astype(np.uint8)
+                    all_pixels.extend(bande_pixels.flatten().tolist())
+            elif len(img_array.shape) == 2:
+                # Image en niveaux de gris
+                bande_pixels = img_array.astype(np.uint8)
+                all_pixels.extend(bande_pixels.flatten().tolist())
+            
+            # Calculer les stats pour cette bande
+            if bande_pixels is not None and bande_pixels.size > 0:
+                result_stats.append({
+                    'bande_id': bande.id,
+                    'date_debut': bande.date_debut.isoformat() if bande.date_debut else None,
+                    'min': int(np.min(bande_pixels)),
+                    'max': int(np.max(bande_pixels)),
+                    'mean': float(np.mean(bande_pixels)),
+                    'pixel_count': int(bande_pixels.size)
+                })
+        except Exception as e:
+            # Ignorer les erreurs pour cette bande
+            continue
+    
+    # Calculer les stats globales
+    if all_pixels:
+        sorted_pixels = sorted(all_pixels)
+        # Utiliser les percentiles 2% et 98% pour la normalisation (comme dans l'ancien code)
+        percentile_2 = sorted_pixels[int(len(sorted_pixels) * 0.02)] if len(sorted_pixels) > 0 else 0
+        percentile_98 = sorted_pixels[int(len(sorted_pixels) * 0.98)] if len(sorted_pixels) > 0 else 255
+        
+        return Response({
+            'global': {
+                'min': min(all_pixels),
+                'max': max(all_pixels),
+                'mean': sum(all_pixels) / len(all_pixels),
+                'percentile_2': percentile_2,
+                'percentile_98': percentile_98,
+                'total_pixels': len(all_pixels)
+            },
+            'by_bande': result_stats,
+            'count': len(result_stats)
+        })
+    else:
+        return Response({
+            'global': None,
+            'by_bande': [],
+            'count': 0
+        })
 
 
 class TaskStatusViewSet(viewsets.ViewSet):
@@ -638,7 +1186,133 @@ class TaskStatusViewSet(viewsets.ViewSet):
                 {'error': f'Erreur lors de la récupération du statut: {str(e)}'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+    
+    @action(detail=False, methods=['post'])
+    def purge(self, request):
+        """Vide la file d'attente Celery"""
+        try:
+            # Méthode 1: Utiliser control.purge()
+            purged = celery_app.control.purge()
+            
+            # Le résultat peut être un dict avec les queues ou un nombre
+            total_purged = 0
+            if isinstance(purged, list):
+                # Si c'est une liste de dicts (une par queue)
+                for queue_result in purged:
+                    if isinstance(queue_result, dict):
+                        total_purged += queue_result.get('purged', 0)
+                    elif isinstance(queue_result, (int, float)):
+                        total_purged += queue_result
+            elif isinstance(purged, dict):
+                # Si c'est un dict direct
+                total_purged = purged.get('purged', 0)
+            elif isinstance(purged, (int, float)):
+                total_purged = purged
+            
+            return Response({
+                'message': f'File d\'attente vidée avec succès',
+                'tasks_purged': total_purged,
+                'details': purged
+            }, status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response(
+                {'error': f'Erreur lors du vidage de la file d\'attente: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    @action(detail=False, methods=['post'])
+    def revoke_all(self, request):
+        """Arrête toutes les tâches Celery en cours d'exécution et purge la file d'attente"""
+        try:
+            # Inspecter les workers pour obtenir les tâches actives
+            inspect = celery_app.control.inspect()
+            active_tasks = inspect.active()
+            
+            # Récupérer tous les IDs de tâches actives
+            task_ids = []
+            if active_tasks:
+                for worker_name, tasks in active_tasks.items():
+                    for task in tasks:
+                        task_id = task.get('id')
+                        if task_id:
+                            task_ids.append(task_id)
+            
+            # Révoquer toutes les tâches avec terminate=True pour forcer l'arrêt
+            revoked_count = 0
+            for task_id in task_ids:
+                try:
+                    # Révoquer avec terminate=True et signal=SIGKILL pour forcer l'arrêt
+                    celery_app.control.revoke(task_id, terminate=True, signal='SIGKILL')
+                    revoked_count += 1
+                except Exception as e:
+                    # Continuer même si une tâche échoue
+                    print(f"Erreur lors de la révocation de la tâche {task_id}: {str(e)}")
+            
+            # Purger la file d'attente pour empêcher le redelivery
+            total_purged = 0
+            try:
+                # Méthode 1: Utiliser control.purge()
+                purged = celery_app.control.purge()
+                if isinstance(purged, list):
+                    for queue_result in purged:
+                        if isinstance(queue_result, dict):
+                            total_purged += queue_result.get('purged', 0)
+                        elif isinstance(queue_result, (int, float)):
+                            total_purged += queue_result
+                elif isinstance(purged, dict):
+                    total_purged = purged.get('purged', 0)
+                elif isinstance(purged, (int, float)):
+                    total_purged = purged
+            except Exception as e:
+                print(f"Erreur lors du purge via control.purge(): {str(e)}")
+            
+            # Méthode 2: Vider directement Redis si disponible
+            try:
+                import redis
+                from django.conf import settings
+                broker_url = getattr(settings, 'CELERY_BROKER_URL', 'redis://localhost:6379/0')
+                if broker_url.startswith('redis://'):
+                    # Parser l'URL Redis
+                    from urllib.parse import urlparse
+                    parsed = urlparse(broker_url)
+                    redis_host = parsed.hostname or 'localhost'
+                    redis_port = parsed.port or 6379
+                    redis_db = int(parsed.path.lstrip('/')) if parsed.path else 0
+                    
+                    redis_client = redis.Redis(host=redis_host, port=redis_port, db=redis_db, decode_responses=False)
+                    # Supprimer la queue celery directement
+                    redis_purged = redis_client.delete('celery')
+                    if redis_purged:
+                        total_purged += redis_purged
+                        print(f"Queue Redis 'celery' supprimée directement")
+            except Exception as e:
+                print(f"Erreur lors du purge direct Redis: {str(e)}")
+            
+            return Response({
+                'message': f'Toutes les tâches actives ont été arrêtées et la file d\'attente a été vidée',
+                'tasks_revoked': revoked_count,
+                'tasks_purged': total_purged,
+                'total_active': len(task_ids),
+                'task_ids': task_ids[:10]  # Limiter l'affichage des IDs
+            }, status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response(
+                {'error': f'Erreur lors de l\'arrêt des tâches: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
         
+
+class CodesCulturesView(APIView):
+    """Retourne le mapping code -> libellé officiel (codes cultures PAC)."""
+
+    def get(self, request, *args, **kwargs):
+        force = request.query_params.get("force") == "1"
+        try:
+            mapping = get_codes_cultures_mapping(force_refresh=force)
+            return Response({"mapping": mapping, "source": "data.gouv.fr", "cached": not force}, status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
 
 class HomeView(TemplateView):
     """Page d'accueil avec configuration dynamique des années."""

@@ -764,8 +764,12 @@ class SentinelHubService:
                 
                 for lon, lat in exterior_coords:
                     # Conversion de coordonnées géographiques vers pixels
+                    # Clamper les coordonnées pour éviter les valeurs hors limites
                     x = int(((lon - minx) / (maxx - minx)) * width)
                     y = int(((maxy - lat) / (maxy - miny)) * height)
+                    # Clamper entre 0 et width/height-1
+                    x = max(0, min(width - 1, x))
+                    y = max(0, min(height - 1, y))
                     pixel_coords.append((x, y))
                 
                 # Dessiner le polygone rempli en blanc (visible)
@@ -777,6 +781,9 @@ class SentinelHubService:
                     for lon, lat in interior.coords:
                         x = int(((lon - minx) / (maxx - minx)) * width)
                         y = int(((maxy - lat) / (maxy - miny)) * height)
+                        # Clamper entre 0 et width/height-1
+                        x = max(0, min(width - 1, x))
+                        y = max(0, min(height - 1, y))
                         hole_coords.append((x, y))
                     # Dessiner les trous en noir (masqué)
                     draw.polygon(hole_coords, fill=0)
@@ -790,6 +797,8 @@ class SentinelHubService:
             image_total = image_data.size
             
             print(f"Découpage image: dimensions={width}x{height}")
+            print(f"  Bbox utilisé: [{minx:.6f}, {miny:.6f}, {maxx:.6f}, {maxy:.6f}]")
+            print(f"  Géométrie parcelle bounds: {geom_shapely.bounds}")
             print(f"  Masque: pixels visibles={mask_visible_count}/{image_total} ({100*mask_visible_count/image_total:.1f}%)")
             print(f"  Image avant masque: min={np.min(image_data)}, max={np.max(image_data)}, mean={np.mean(image_data):.2f}, "
                   f"pixels non-nuls={image_valid_count}/{image_total} ({100*image_valid_count/image_total:.1f}%)")
@@ -807,6 +816,16 @@ class SentinelHubService:
                 # Ne pas appliquer le masque si les données sont déjà toutes à 0
                 return None
             
+            # Debug: vérifier l'alignement masque/image
+            mask_visible_indices = np.where(mask_array == 255)
+            if len(mask_visible_indices[0]) > 0:
+                # Échantillonner quelques pixels du masque pour voir leurs valeurs dans l'image
+                sample_indices = min(10, len(mask_visible_indices[0]))
+                sample_y = mask_visible_indices[0][:sample_indices]
+                sample_x = mask_visible_indices[1][:sample_indices]
+                sample_values = image_data[sample_y, sample_x]
+                print(f"  Debug masque: {sample_indices} pixels visibles du masque ont des valeurs image: min={np.min(sample_values)}, max={np.max(sample_values)}, mean={np.mean(sample_values):.2f}")
+            
             # Appliquer le masque aux données (1 = visible, 0 = masqué)
             masked_data = np.where(mask_array == 255, image_data, 0).astype(np.uint8)
             
@@ -816,7 +835,61 @@ class SentinelHubService:
             
             if masked_valid_count == 0:
                 print(f"⚠️ ATTENTION: Après masquage, tous les pixels sont à 0! Problème de correspondance masque/image.")
-                return None
+                print(f"  Debug: pixels masque visibles={mask_visible_count}, pixels image non-nuls avant masque={image_valid_count}")
+                intersection_count = np.sum((mask_array == 255) & (image_data > 0))
+                print(f"  Debug: intersection masque/image non-nuls={intersection_count}")
+                # Si le masque et l'image ont des pixels valides mais pas d'intersection, c'est un problème d'alignement
+                if mask_visible_count > 0 and image_valid_count > 0 and intersection_count == 0:
+                    print(f"  ⚠️ Le masque et l'image ont des pixels valides mais ne se chevauchent pas!")
+                    print(f"  Cela suggère un problème d'alignement géographique.")
+                    print(f"  Tentative de correction: utiliser le bbox de la parcelle au lieu du bbox de l'image")
+                    
+                    # Essayer avec le bbox de la parcelle au lieu du bbox de l'image
+                    try:
+                        parcelle_extent = parcelle_geometry.extent if hasattr(parcelle_geometry, 'extent') else None
+                        if parcelle_extent and len(parcelle_extent) == 4:
+                            parcelle_bbox = list(parcelle_extent)
+                            print(f"  Nouveau bbox (parcelle): {parcelle_bbox}")
+                            # Réessayer avec le bbox de la parcelle
+                            minx, miny, maxx, maxy = parcelle_bbox
+                            # Recalculer le masque avec le nouveau bbox
+                            if geom_shapely.geom_type == 'Polygon':
+                                exterior_coords = geom_shapely.exterior.coords
+                                pixel_coords_corrected = []
+                                for lon, lat in exterior_coords:
+                                    x = int(((lon - minx) / (maxx - minx)) * width)
+                                    y = int(((maxy - lat) / (maxy - miny)) * height)
+                                    x = max(0, min(width - 1, x))
+                                    y = max(0, min(height - 1, y))
+                                    pixel_coords_corrected.append((x, y))
+                                
+                                mask_img_corrected = Image.new('L', (width, height), 0)
+                                draw_corrected = ImageDraw.Draw(mask_img_corrected)
+                                draw_corrected.polygon(pixel_coords_corrected, fill=255)
+                                mask_array_corrected = np.array(mask_img_corrected, dtype=np.uint8)
+                                
+                                masked_data_corrected = np.where(mask_array_corrected == 255, image_data, 0).astype(np.uint8)
+                                masked_valid_count_corrected = np.sum(masked_data_corrected > 0)
+                                
+                                if masked_valid_count_corrected > 0:
+                                    print(f"  ✅ Correction réussie avec bbox parcelle: {masked_valid_count_corrected} pixels valides")
+                                    masked_data = masked_data_corrected
+                                    masked_valid_count = masked_valid_count_corrected
+                                    # Mettre à jour bbox_coords pour les métadonnées
+                                    bbox_coords = parcelle_bbox
+                                else:
+                                    print(f"  ❌ Correction échouée, toujours 0 pixels valides")
+                                    return None
+                            else:
+                                return None
+                        else:
+                            return None
+                    except Exception as e:
+                        print(f"  ⚠️ Erreur lors de la tentative de correction: {e}")
+                        return None
+                
+                if masked_valid_count == 0:
+                    return None
             
             # Convertir en uint8 si nécessaire
             if masked_data.dtype != np.uint8:
@@ -928,27 +1001,27 @@ class SentinelHubService:
                 bandes_js = '["' + '", "'.join(bandes_group_sh) + '"]'
                 
                 evalscript_refl = f"""
-                //VERSION=3
-                function setup() {{
-                    return {{
-                        input: [{{
-                            bands: {bandes_js},
-                            units: "REFLECTANCE"
-                        }}],
-                        output: {{
+            //VERSION=3
+            function setup() {{
+                return {{
+                    input: [{{
+                        bands: {bandes_js},
+                        units: "REFLECTANCE"
+                    }}],
+                    output: {{
                             bands: {len(bandes_group_sh)},
-                            sampleType: "FLOAT32"
-                        }}
-                    }};
-                }}
-                
+                        sampleType: "FLOAT32"
+                    }}
+                }};
+            }}
+            
                 function evaluatePixel(samples) {{
                     return [
                         {', '.join([f'samples.{b}' for b in bandes_group_sh])}
                     ];
-                }}
-                """
-                
+            }}
+            """
+            
                 # 2. Requête pour CLP/SCL (en DN)
                 cloud_js = '["CLP", "SCL"]'
                 evalscript_clouds = f"""
@@ -974,21 +1047,21 @@ class SentinelHubService:
                 # Créer les deux requêtes
                 request_refl = SentinelHubRequest(
                     evalscript=evalscript_refl,
-                    input_data=[
-                        SentinelHubRequest.input_data(
-                            data_collection=DataCollection.SENTINEL2_L2A,
-                            time_interval=(start_date, end_date),
+                input_data=[
+                    SentinelHubRequest.input_data(
+                        data_collection=DataCollection.SENTINEL2_L2A,
+                        time_interval=(start_date, end_date),
                             mosaicking_order='mostRecent'
-                        )
-                    ],
-                    responses=[
-                        SentinelHubRequest.output_response('default', MimeType.TIFF)
-                    ],
-                    bbox=bbox,
-                    size=bbox_size,
-                    config=self.config
-                )
-                
+                    )
+                ],
+                responses=[
+                    SentinelHubRequest.output_response('default', MimeType.TIFF)
+                ],
+                bbox=bbox,
+                size=bbox_size,
+                config=self.config
+            )
+            
                 request_clouds = SentinelHubRequest(
                     evalscript=evalscript_clouds,
                     input_data=[
@@ -1121,7 +1194,7 @@ class SentinelHubService:
                 if bbox_coords is None:
                     print("Erreur: Impossible d'extraire les coordonnées du bbox")
                     continue
-                
+            
                 if save_dir:
                     import os
                     from PIL import Image
@@ -1135,7 +1208,7 @@ class SentinelHubService:
                     scl_idx = len(bandes_group) + 1
                     clp_data = image_data[clp_idx, :, :] if num_bands > clp_idx else None
                     scl_data = image_data[scl_idx, :, :] if num_bands > scl_idx else None
-
+                    
                     # Sauvegarder chaque bande individuellement en PNG (normalisé 0-255)
                     for idx, (band, band_sh) in enumerate(zip(bandes_group, bandes_group_sh)):
                         band_data = image_data[idx, :, :]
@@ -1184,18 +1257,100 @@ class SentinelHubService:
                         
                         print(f"Bande {band}: réflectance min={min_refl:.4f}, max={max_refl:.4f}, moy={mean_refl:.4f} -> normalisé min={min_norm}, max={max_norm}, moy={mean_norm:.1f}")
 
-                        # Estimation nébulosité basée sur CLP/SCL si disponibles
+                        # IMPORTANT: Calculer les cloud_ratio APRÈS découpage si parcelle_geometry est fourni
+                        # Sinon, calculer sur toute la zone
                         cloud_ratio_clp = None
                         cloud_ratio_scl = None
-                        if clp_data is not None and clp_data.size > 0:
-                            # CLP est une probabilité 0-1 (déjà normalisée), seuil 0.4
+                        
+                        # Si on a une géométrie de parcelle, découper d'abord CLP/SCL puis calculer
+                        if parcelle_geometry and clp_data is not None and clp_data.size > 0:
+                            try:
+                                # Créer un masque pour la parcelle sur CLP
+                                minx, miny, maxx, maxy = bbox_coords
+                                height_clp, width_clp = clp_data.shape
+                                
+                                if SHAPELY_AVAILABLE:
+                                    from shapely.geometry import shape
+                                    from PIL import Image, ImageDraw
+                                    
+                                    geojson_geom = json.loads(parcelle_geometry.geojson)
+                                    geom_shapely = shape(geojson_geom)
+                                    
+                                    # Créer un masque pour la parcelle
+                                    mask_img = Image.new('L', (width_clp, height_clp), 0)
+                                    draw = ImageDraw.Draw(mask_img)
+                                    
+                                    if geom_shapely.geom_type == 'Polygon':
+                                        exterior_coords = geom_shapely.exterior.coords
+                                        pixel_coords = []
+                                        for lon, lat in exterior_coords:
+                                            x = int(((lon - minx) / (maxx - minx)) * width_clp)
+                                            y = int(((maxy - lat) / (maxy - miny)) * height_clp)
+                                            pixel_coords.append((x, y))
+                                        draw.polygon(pixel_coords, fill=255)
+                                    
+                                    mask_array = np.array(mask_img, dtype=np.uint8)
+                                    clp_masked = np.where(mask_array == 255, clp_data, np.nan)
+                                    clp_valid = clp_masked[~np.isnan(clp_masked)]
+                                    if clp_valid.size > 0:
+                                        cloud_ratio_clp = float(np.mean(clp_valid >= 0.4))
+                                        print(f"  Cloud ratio CLP (parcelle): {cloud_ratio_clp:.2%} (seuil 0.4)")
+                            except Exception as e:
+                                print(f"⚠️ Erreur lors du calcul CLP découpé: {e}")
+                                # Fallback: calculer sur toute la zone
+                                if clp_data.size > 0:
+                                    cloud_ratio_clp = float(np.mean(clp_data >= 0.4))
+                                    print(f"  Cloud ratio CLP (zone, fallback): {cloud_ratio_clp:.2%}")
+                        elif clp_data is not None and clp_data.size > 0:
+                            # Pas de découpage, calculer sur toute la zone
                             cloud_ratio_clp = float(np.mean(clp_data >= 0.4))
-                            print(f"  Cloud ratio CLP: {cloud_ratio_clp:.2%} (seuil 0.4)")
-                        if scl_data is not None and scl_data.size > 0:
-                            # SCL classes nuages/ombres: 3, 8, 9, 10, 11
+                            print(f"  Cloud ratio CLP (zone): {cloud_ratio_clp:.2%} (seuil 0.4)")
+                        
+                        if parcelle_geometry and scl_data is not None and scl_data.size > 0:
+                            try:
+                                # Créer un masque pour la parcelle sur SCL
+                                minx, miny, maxx, maxy = bbox_coords
+                                height_scl, width_scl = scl_data.shape
+                                
+                                if SHAPELY_AVAILABLE:
+                                    from shapely.geometry import shape
+                                    from PIL import Image, ImageDraw
+                                    
+                                    geojson_geom = json.loads(parcelle_geometry.geojson)
+                                    geom_shapely = shape(geojson_geom)
+                                    
+                                    # Créer un masque pour la parcelle
+                                    mask_img = Image.new('L', (width_scl, height_scl), 0)
+                                    draw = ImageDraw.Draw(mask_img)
+                                    
+                                    if geom_shapely.geom_type == 'Polygon':
+                                        exterior_coords = geom_shapely.exterior.coords
+                                        pixel_coords = []
+                                        for lon, lat in exterior_coords:
+                                            x = int(((lon - minx) / (maxx - minx)) * width_scl)
+                                            y = int(((maxy - lat) / (maxy - miny)) * height_scl)
+                                            pixel_coords.append((x, y))
+                                        draw.polygon(pixel_coords, fill=255)
+                                    
+                                    mask_array = np.array(mask_img, dtype=np.uint8)
+                                    scl_masked = np.where(mask_array == 255, scl_data.astype(np.int32), -1)
+                                    scl_valid = scl_masked[scl_masked >= 0]
+                                    if scl_valid.size > 0:
+                                        scl_mask_clouds = np.isin(scl_valid, [3, 8, 9, 10, 11])
+                                        cloud_ratio_scl = float(np.mean(scl_mask_clouds))
+                                        print(f"  Cloud ratio SCL (parcelle): {cloud_ratio_scl:.2%} (classes nuages)")
+                            except Exception as e:
+                                print(f"⚠️ Erreur lors du calcul SCL découpé: {e}")
+                                # Fallback: calculer sur toute la zone
+                                if scl_data.size > 0:
+                                    scl_mask = np.isin(scl_data.astype(np.int32), [3, 8, 9, 10, 11])
+                                    cloud_ratio_scl = float(np.mean(scl_mask))
+                                    print(f"  Cloud ratio SCL (zone, fallback): {cloud_ratio_scl:.2%}")
+                        elif scl_data is not None and scl_data.size > 0:
+                            # Pas de découpage, calculer sur toute la zone
                             scl_mask = np.isin(scl_data.astype(np.int32), [3, 8, 9, 10, 11])
                             cloud_ratio_scl = float(np.mean(scl_mask))
-                            print(f"  Cloud ratio SCL: {cloud_ratio_scl:.2%} (classes nuages)")
+                            print(f"  Cloud ratio SCL (zone): {cloud_ratio_scl:.2%} (classes nuages)")
                         
                         # Nom de fichier pour cette bande
                         band_filename = f"bande_{band}_{start_date}_{end_date}.png"
@@ -1364,22 +1519,89 @@ class TelepacService:
         # API Carto IGN - Module RPG (publique, pas de clé nécessaire)
         self.api_base_url = 'https://apicarto.ign.fr/api/rpg/v1'
         self.is_configured = True  # API publique, toujours disponible
+
+    def _make_valid(self, geom):
+        """Rend une géométrie valide quand c'est possible (make_valid sinon buffer(0))."""
+        if geom is None:
+            return None
+        try:
+            if hasattr(geom, "valid") and not geom.valid:
+                try:
+                    return geom.make_valid()
+                except Exception:
+                    return geom.buffer(0)
+            return geom
+        except Exception:
+            return geom
     
     def chercher_parcelles_local(self, zone, annee=None):
         """Cherche les parcelles Telepac dans la base de données locale qui intersectent avec la zone"""
-        parcelles = TelepacParcelle.objects.filter(
-            geometry__intersects=zone.geometry
-        )
+        zone_geom = self._make_valid(zone.geometry)
+        parcelles = TelepacParcelle.objects.filter(geometry__intersects=zone_geom)
         
         if annee:
             parcelles = parcelles.filter(annee=annee)
         
         resultats = []
         for parcelle in parcelles:
-            intersection = zone.geometry.intersection(parcelle.geometry)
-            surface_intersection = intersection.area if intersection else 0
-            surface_zone = zone.geometry.area
+            parcelle_geom = self._make_valid(parcelle.geometry)
+            zone_geom_to_use = zone_geom or zone.geometry
+            try:
+                # Essayer l'intersection normale
+                intersection = zone_geom_to_use.intersection(parcelle_geom)
+                surface_intersection = intersection.area if intersection else 0
+            except Exception as e:
+                # Si l'intersection échoue (géométrie invalide), essayer de corriger les géométries
+                print(f"⚠️ Erreur lors de l'intersection pour la parcelle {parcelle.code_parcelle}: {e}")
+                try:
+                    # Corriger les géométries invalides avec buffer(0)
+                    zone_geom_corrected = self._make_valid(zone_geom_to_use)
+                    parcelle_geom_corrected = self._make_valid(parcelle_geom)
+                    
+                    # Réessayer l'intersection avec les géométries corrigées
+                    intersection = zone_geom_corrected.intersection(parcelle_geom_corrected)
+                    surface_intersection = intersection.area if intersection else 0
+                    print(f"✅ Intersection réussie après correction des géométries pour {parcelle.code_parcelle}")
+                except Exception as e2:
+                    # Si la correction échoue aussi, utiliser une approximation
+                    print(f"⚠️ Impossible de corriger les géométries pour {parcelle.code_parcelle}: {e2}")
+                    # Utiliser la surface de la parcelle comme approximation si elle est contenue dans la zone
+                    try:
+                        if zone.geometry.contains(parcelle.geometry):
+                            surface_intersection = parcelle.surface
+                        else:
+                            # Utiliser une estimation basée sur le bbox
+                            zone_bbox = zone.geometry.extent
+                            parcelle_bbox = parcelle.geometry.extent
+                            # Calculer l'intersection des bbox
+                            bbox_intersection = (
+                                max(zone_bbox[0], parcelle_bbox[0]),
+                                max(zone_bbox[1], parcelle_bbox[1]),
+                                min(zone_bbox[2], parcelle_bbox[2]),
+                                min(zone_bbox[3], parcelle_bbox[3])
+                            )
+                            if bbox_intersection[0] < bbox_intersection[2] and bbox_intersection[1] < bbox_intersection[3]:
+                                # Estimation approximative de la surface d'intersection
+                                surface_intersection = parcelle.surface * 0.5  # Estimation conservatrice
+                            else:
+                                surface_intersection = 0
+                    except Exception as e3:
+                        print(f"⚠️ Impossible d'estimer l'intersection pour {parcelle.code_parcelle}: {e3}")
+                        surface_intersection = 0
+            
+            try:
+                surface_zone = zone.geometry.area
+            except Exception:
+                # Si le calcul de l'aire de la zone échoue, utiliser une valeur par défaut
+                surface_zone = 1.0
+            
             pourcentage = (surface_intersection / surface_zone * 100) if surface_zone > 0 else 0
+            
+            try:
+                geometry_json = json.loads(parcelle.geometry.geojson)
+            except Exception:
+                # Si la conversion GeoJSON échoue, utiliser None
+                geometry_json = None
             
             resultats.append({
                 'code_parcelle': parcelle.code_parcelle,
@@ -1390,7 +1612,7 @@ class TelepacService:
                 'surface_intersection': surface_intersection,
                 'pourcentage_couverture': round(pourcentage, 2),
                 'source': 'local',
-                'geometry': json.loads(parcelle.geometry.geojson)  # Ajouter la géométrie
+                'geometry': geometry_json  # Ajouter la géométrie
             })
         
         return resultats
@@ -1634,8 +1856,22 @@ class CultureIdentificationService:
         # Service de prédiction ML (chargé à la demande)
         self._ml_predictor = None
 
-    def analyser_zone(self, zone, annee, force=False, utiliser_api=True):
-        """Analyse une zone : trouve les parcelles et les analyse"""
+    def analyser_zone(self, zone, annee, force=False, utiliser_api=True, resume=False, parcelles_traitees=None, task_callback=None):
+        """
+        Analyse une zone : trouve les parcelles et les analyse
+        
+        Args:
+            zone: ZoneAnalyse à analyser
+            annee: Année d'analyse
+            force: Force la réanalyse même si l'analyse existe déjà
+            utiliser_api: Utiliser l'API Carto IGN pour chercher les parcelles
+            resume: Si True, reprend l'analyse là où elle s'est arrêtée
+            parcelles_traitees: Set d'IDs de parcelles déjà traitées (pour reprise)
+            task_callback: Fonction callback pour mettre à jour la progression (etape, current, total, meta)
+        """
+        # IMPORTANT: Toujours télécharger/enregistrer les parcelles AVANT l'analyse
+        print(f"📥 Étape 1: Téléchargement des parcelles pour la zone {zone.id}, année {annee}")
+        
         # Trouver les parcelles dans la zone
         parcelles_trouvees = self.telepac_service.chercher_parcelles(zone, annee, utiliser_api=utiliser_api)
         
@@ -1643,30 +1879,136 @@ class CultureIdentificationService:
         
         # Si des parcelles sont trouvées, on suit le chemin classique
         if parcelles_trouvees:
-            if utiliser_api:
-                # Enregistrer les parcelles trouvées dans la base de données
-                self.telepac_service.enregistrer_parcelles_zone(zone, [annee], forcer_mise_a_jour=False)
+            # TOUJOURS enregistrer les parcelles dans la base de données AVANT l'analyse
+            # Cela garantit qu'elles sont disponibles pour les étapes suivantes
+            print(f"📥 Étape 2: Enregistrement de {len(parcelles_trouvees)} parcelle(s) dans la base de données")
+            self.telepac_service.enregistrer_parcelles_zone(zone, [annee], forcer_mise_a_jour=False)
+            print(f"✅ Parcelles enregistrées dans la base de données")
             
-            for parcelle_data in parcelles_trouvees:
-                code_parcelle = parcelle_data['code_parcelle']
-                annee_parcelle = parcelle_data.get('annee', annee)
-                
-                # Récupérer ou créer la parcelle dans la base
+            # OPTIMISATION: Télécharger les bandes une seule fois pour toutes les parcelles
+            # puis découper selon chaque parcelle
+            try:
+                print(f"🚀 Utilisation du mode optimisé pour télécharger les bandes de la zone {zone.id}")
+                resultats_optimises = self.telecharger_bandes_zone_optimise(zone, annee, resolution=10)
+                print(f"✅ Mode optimisé terminé: {len(resultats_optimises)} parcelle(s) avec bandes téléchargées")
+            except Exception as e:
+                print(f"⚠️ Erreur lors du téléchargement optimisé, utilisation du mode classique: {e}")
+                import traceback
+                traceback.print_exc()
+                resultats_optimises = {}
+            
+            # Créer les analyses pour chaque parcelle (même si le téléchargement optimisé a échoué)
+            # IMPORTANT: Les parcelles ont déjà été enregistrées dans la base de données ci-dessus
+            print(f"📊 Étape 3: Création des analyses pour {len(parcelles_trouvees)} parcelle(s)")
+            
+        # Mettre à jour la progression : étape de traitement des parcelles
+        if task_callback:
+            task_callback('traitement_parcelles', 0, len(parcelles_trouvees), {'total_parcelles': len(parcelles_trouvees)})
+        
+        for idx, parcelle_data in enumerate(parcelles_trouvees):
+            code_parcelle = parcelle_data['code_parcelle']
+            annee_parcelle = parcelle_data.get('annee', annee)
+            
+            # Construire le code unique comme dans enregistrer_parcelles_zone
+            if parcelle_data.get('source') == 'api_ign':
+                code_parcelle_unique = f"RPG_{zone.id}_{code_parcelle}_{annee_parcelle}"
+            else:
+                code_parcelle_unique = code_parcelle
+            
+            # Récupérer la parcelle depuis la base de données (elle a été enregistrée ci-dessus)
+            try:
+                parcelle = TelepacParcelle.objects.get(
+                    code_parcelle=code_parcelle_unique,
+                    annee=annee_parcelle
+                )
+            except TelepacParcelle.DoesNotExist:
+                # Si la parcelle n'existe toujours pas, essayer avec le code original
                 try:
                     parcelle = TelepacParcelle.objects.get(
                         code_parcelle=code_parcelle,
                         annee=annee_parcelle
                     )
                 except TelepacParcelle.DoesNotExist:
-                    # Si la parcelle n'existe pas, on ne peut pas l'analyser
+                    print(f"⚠️ Parcelle {code_parcelle} (année {annee_parcelle}) non trouvée dans la base après enregistrement")
                     continue
-                
-                # Analyser la parcelle
-                analyse = self.analyser_parcelle(parcelle, zone, annee_parcelle, force)
-                if analyse:
-                    analyses.append(analyse)
             
-            return analyses
+            # Si on reprend une analyse, sauter les parcelles déjà traitées
+            if resume and parcelles_traitees is not None:
+                if parcelle.id in parcelles_traitees:
+                    print(f"⏭️ Parcelle {parcelle.code_parcelle} (ID: {parcelle.id}) déjà traitée, on passe")
+                    # Récupérer l'analyse existante
+                    analyse_existante = AnalyseCulture.objects.filter(
+                        parcelle=parcelle,
+                        annee=annee_parcelle
+                    ).first()
+                    if analyse_existante:
+                        analyses.append(analyse_existante)
+                    if task_callback:
+                        task_callback('traitement_parcelles', idx + 1, len(parcelles_trouvees))
+                    continue
+            
+            # Analyser la parcelle (sans télécharger les tuiles si déjà fait en mode optimisé)
+            # IMPORTANT: Si le mode optimisé a réussi pour cette parcelle, NE PAS télécharger à nouveau
+            # Le mode optimisé télécharge une fois pour toute la zone, puis découpe parcelle par parcelle
+            telecharger_auto = (parcelle.id not in resultats_optimises)
+            
+            if telecharger_auto:
+                # Vérifier si des bandes existent déjà pour cette parcelle (peut-être créées par le mode optimisé)
+                analyse_existante = AnalyseCulture.objects.filter(
+                    parcelle=parcelle,
+                    annee=annee_parcelle
+                ).first()
+                
+                if analyse_existante and analyse_existante.bandes.exists():
+                    # Des bandes existent déjà, ne pas télécharger à nouveau
+                    print(f"✅ Parcelle {parcelle.code_parcelle}: bandes déjà téléchargées (mode optimisé), pas de téléchargement supplémentaire")
+                    telecharger_auto = False
+                else:
+                    # Vérifier si une tâche est déjà en cours pour cette parcelle
+                    try:
+                        from config import celery_app
+                        inspect = celery_app.control.inspect()
+                        active_tasks = inspect.active()
+                        if active_tasks:
+                            for worker_name, tasks in active_tasks.items():
+                                for task in tasks:
+                                    task_name = task.get('name', '')
+                                    task_args = task.get('args', [])
+                                    if (task_name == 'api.tasks.telecharger_bandes_parcelle_5_ans' and 
+                                        len(task_args) > 0 and task_args[0] == parcelle.id):
+                                        telecharger_auto = False
+                                        break
+                                if not telecharger_auto:
+                                    break
+                    except Exception:
+                        pass  # En cas d'erreur, continuer normalement
+            else:
+                print(f"✅ Parcelle {parcelle.code_parcelle}: couverte par le mode optimisé, pas de téléchargement supplémentaire")
+            
+            analyse = self.analyser_parcelle(
+                parcelle, 
+                zone, 
+                annee_parcelle, 
+                force,
+                telecharger_tuiles_auto=telecharger_auto
+            )
+            if analyse:
+                analyses.append(analyse)
+                # Marquer la parcelle comme traitée dans la progression
+                if task_callback and resume:
+                    if not zone.analyse_progress:
+                        zone.analyse_progress = {}
+                    if str(annee) not in zone.analyse_progress:
+                        zone.analyse_progress[str(annee)] = {'parcelles_traitees': []}
+                    if parcelle.id not in zone.analyse_progress[str(annee)].get('parcelles_traitees', []):
+                        zone.analyse_progress[str(annee)].setdefault('parcelles_traitees', []).append(parcelle.id)
+                        zone.save()
+            
+            # Mettre à jour la progression
+            if task_callback:
+                task_callback('traitement_parcelles', idx + 1, len(parcelles_trouvees))
+        
+        return analyses
         
         # Aucun RPG disponible pour l'année n : utiliser les parcelles n-1 et n pour prédire avec le ML
         analyses_ml = []
@@ -1677,40 +2019,58 @@ class CultureIdentificationService:
             geometry__intersects=zone.geometry
         )
         
-        for parcelle_n1 in parcelles_n1:
-            # Créer/mettre à jour l'analyse pour l'année courante (n)
-            analyse, _ = AnalyseCulture.objects.get_or_create(
-                parcelle=parcelle_n1,
-                annee=annee,
-                defaults={'zone': zone}
-            )
-            # Pour les parcelles n-1, on utilise le ML pour prédire (la culture peut avoir changé)
-            analyse.libelle_culture = None  # Sera prédit par le ML
-            analyse.code_culture = None
-            analyse.confiance = None
-            # marquer probable
-            donnees = analyse.donnees_sentinel or {}
-            donnees['probable'] = True
-            donnees['source_parcelle_annee'] = annee - 1
-            donnees['prediction_ml_requise'] = True
-            analyse.donnees_sentinel = donnees
-            analyse.save()
+        if parcelles_n1.exists():
+            print(f"📦 Mode optimisé pour parcelles n-1: {parcelles_n1.count()} parcelle(s) trouvée(s) pour la zone {zone.id}")
             
-            # Télécharger les bandes avec la géométrie de la parcelle n-1
+            # Créer les analyses pour toutes les parcelles n-1
+            for parcelle_n1 in parcelles_n1:
+                # Créer/mettre à jour l'analyse pour l'année courante (n)
+                analyse, _ = AnalyseCulture.objects.get_or_create(
+                    parcelle=parcelle_n1,
+                    annee=annee,
+                    defaults={'zone': zone}
+                )
+                # Pour les parcelles n-1, on utilise le ML pour prédire (la culture peut avoir changé)
+                analyse.libelle_culture = None  # Sera prédit par le ML
+                analyse.code_culture = None
+                analyse.confiance = None
+                # marquer probable
+                donnees = analyse.donnees_sentinel or {}
+                donnees['probable'] = True
+                donnees['source_parcelle_annee'] = annee - 1
+                donnees['prediction_ml_requise'] = True
+                analyse.donnees_sentinel = donnees
+                analyse.save()
+            
+            # OPTIMISATION: Télécharger les bandes une seule fois pour toutes les parcelles n-1
+            # puis découper selon chaque parcelle (utilise les géométries n-1 mais télécharge pour l'année n)
             try:
-                self.telecharger_bandes_analyse(analyse, resolution=10, geometry_override=parcelle_n1.geometry)
-                
-                # Si des bandes ont été téléchargées, utiliser le ML pour prédire la culture
-                if analyse.bandes.count() >= 3:
-                    try:
-                        self.predire_culture_ml(analyse)
-                        analyses_ml.append(analyse)
-                    except Exception as e:
-                        print(f"⚠️ Prédiction ML échouée pour analyse {analyse.id} (n-1): {e}")
-                else:
-                    print(f"⚠️ Pas assez de bandes pour prédiction ML (analyse {analyse.id}): {analyse.bandes.count()}")
+                print(f"🚀 Utilisation du mode optimisé pour télécharger les bandes des parcelles n-1 de la zone {zone.id}")
+                resultats_optimises_n1 = self.telecharger_bandes_zone_optimise_n1(zone, annee, parcelles_n1, resolution=10)
+                print(f"✅ Mode optimisé terminé pour parcelles n-1: {len(resultats_optimises_n1)} parcelle(s) avec bandes téléchargées")
             except Exception as e:
-                print(f"⚠ Téléchargement des bandes (n-1) pour la parcelle {parcelle_n1.code_parcelle}: {e}")
+                print(f"⚠️ Erreur lors du téléchargement optimisé pour parcelles n-1, utilisation du mode classique: {e}")
+                import traceback
+                traceback.print_exc()
+                resultats_optimises_n1 = {}
+            
+            # Prédire avec le ML pour chaque parcelle n-1 qui a des bandes
+            for parcelle_n1 in parcelles_n1:
+                try:
+                    analyse = AnalyseCulture.objects.get(
+                        parcelle=parcelle_n1,
+                        annee=annee
+                    )
+                    if analyse.bandes.count() >= 3:
+                        try:
+                            self.predire_culture_ml(analyse)
+                            analyses_ml.append(analyse)
+                        except Exception as e:
+                            print(f"⚠️ Prédiction ML échouée pour analyse {analyse.id} (n-1): {e}")
+                    else:
+                        print(f"⚠️ Pas assez de bandes pour prédiction ML (analyse {analyse.id}): {analyse.bandes.count()}")
+                except AnalyseCulture.DoesNotExist:
+                    continue
         
         # Les analyses pour les parcelles n-1 vers année n ont été créées ci-dessus
         # Elles seront prédites avec le ML si elles ont assez de bandes
@@ -1718,6 +2078,7 @@ class CultureIdentificationService:
             return analyses_ml
         
         # Toujours rien : créer une analyse placeholder pour la zone/année (année n sans référence)
+        # Pour les zones sans RPG, on télécharge directement pour la zone (pas de découpage par parcelle)
         analyse_placeholder, _ = AnalyseCulture.objects.get_or_create(
             parcelle=None,
             zone=zone,
@@ -1738,7 +2099,7 @@ class CultureIdentificationService:
         analyse_placeholder.donnees_sentinel = donnees
         analyse_placeholder.save()
         
-        # Tenter de télécharger des bandes directement sur la géométrie de la zone
+        # Télécharger les bandes directement sur la géométrie de la zone (en une fois)
         try:
             self.telecharger_bandes_analyse(analyse_placeholder, resolution=10, geometry_override=zone.geometry)
             
@@ -1827,11 +2188,34 @@ class CultureIdentificationService:
         # Le téléchargement se fait via Celery en arrière-plan
         if telecharger_tuiles_auto and (created or force):
             try:
-                # Lancer le téléchargement via Celery
+                # Vérifier si une tâche est déjà en cours pour cette parcelle pour éviter les doublons
+                from config import celery_app
                 from .tasks import telecharger_bandes_parcelle_5_ans_task
-                task = telecharger_bandes_parcelle_5_ans_task.delay(parcelle.id, resolution=10)
-                parcelle_code = parcelle.code_parcelle if parcelle else f"parcelle_id_{parcelle.id if parcelle else 'None'}"
-                print(f"Téléchargement automatique des bandes lancé via Celery (task_id: {task.id}) pour la parcelle {parcelle_code}")
+                
+                # Inspecter les tâches actives pour éviter les doublons
+                inspect = celery_app.control.inspect()
+                active_tasks = inspect.active()
+                task_already_running = False
+                
+                if active_tasks:
+                    for worker_name, tasks in active_tasks.items():
+                        for task in tasks:
+                            task_name = task.get('name', '')
+                            task_args = task.get('args', [])
+                            # Vérifier si c'est la même tâche pour la même parcelle
+                            if (task_name == 'api.tasks.telecharger_bandes_parcelle_5_ans' and 
+                                len(task_args) > 0 and task_args[0] == parcelle.id):
+                                task_already_running = True
+                                print(f"⚠️ Une tâche de téléchargement est déjà en cours pour la parcelle {parcelle.id}, on ne crée pas de doublon")
+                                break
+                        if task_already_running:
+                            break
+                
+                if not task_already_running:
+                    # Lancer le téléchargement via Celery
+                    task = telecharger_bandes_parcelle_5_ans_task.delay(parcelle.id, resolution=10)
+                    parcelle_code = parcelle.code_parcelle if parcelle else f"parcelle_id_{parcelle.id if parcelle else 'None'}"
+                    print(f"Téléchargement automatique des bandes lancé via Celery (task_id: {task.id}) pour la parcelle {parcelle_code}")
             except Exception as e:
                 # Loguer l'erreur mais ne pas faire échouer l'analyse
                 # Si Celery n'est pas disponible, essayer avec threading en fallback
@@ -1916,6 +2300,779 @@ class CultureIdentificationService:
                 traceback.print_exc()
                 continue
 
+    def telecharger_bandes_zone_optimise(self, zone, annee, resolution=10):
+        """
+        OPTIMISATION: Télécharge les bandes une seule fois pour toutes les parcelles d'une zone,
+        puis découpe les images selon chaque parcelle.
+        
+        Cette méthode réduit le nombre de requêtes à Sentinel Hub en téléchargeant une seule
+        grande image pour toute la zone, puis en découpant selon chaque parcelle.
+        
+        Args:
+            zone: ZoneAnalyse
+            annee: Année d'analyse
+            resolution: Résolution en mètres (10, 20, ou 60)
+        
+        Returns:
+            Dict avec le nombre de bandes créées par parcelle
+        """
+        from django.contrib.gis.geos import MultiPolygon
+        
+        # Récupérer toutes les parcelles de cette zone pour cette année
+        parcelles = TelepacParcelle.objects.filter(
+            annee=annee,
+            geometry__intersects=zone.geometry
+        )
+        
+        if not parcelles.exists():
+            print(f"⚠️ Aucune parcelle trouvée pour la zone {zone.id} et l'année {annee}")
+            return {}
+        
+        print(f"📦 Mode optimisé: {parcelles.count()} parcelle(s) trouvée(s) pour la zone {zone.id}")
+        
+        # Calculer une bbox englobante pour toutes les parcelles
+        geometries_parcelles = [p.geometry for p in parcelles if p.geometry]
+        if not geometries_parcelles:
+            print(f"⚠️ Aucune géométrie valide pour les parcelles")
+            return {}
+        
+        # Créer une union de toutes les géométries pour obtenir la bbox englobante
+        geometry_union = geometries_parcelles[0]
+        for geom in geometries_parcelles[1:]:
+            try:
+                geometry_union = geometry_union.union(geom)
+            except Exception as e:
+                print(f"⚠️ Erreur lors de l'union des géométries: {e}")
+                continue
+        
+        # Extraire la bbox de l'union des parcelles
+        bbox_union_parcelles = geometry_union.extent  # (minx, miny, maxx, maxy)
+        
+        # Extraire la bbox de la zone dessinée
+        bbox_zone = zone.geometry.extent  # (minx, miny, maxx, maxy)
+        
+        # Calculer les dimensions de la zone et de l'union des parcelles
+        zone_minx, zone_miny, zone_maxx, zone_maxy = bbox_zone
+        zone_width = zone_maxx - zone_minx
+        zone_height = zone_maxy - zone_miny
+        
+        union_minx, union_miny, union_maxx, union_maxy = bbox_union_parcelles
+        union_width = union_maxx - union_minx
+        union_height = union_maxy - union_miny
+        
+        # Vérifier si la zone est plus petite que l'union des parcelles
+        # Si c'est le cas, utiliser au moins la taille de l'union des parcelles
+        bbox_union = bbox_union_parcelles  # Par défaut, utiliser l'union des parcelles
+        
+        # Si la zone est plus petite que l'union des parcelles, utiliser l'union des parcelles
+        if zone_width < union_width or zone_height < union_height:
+            print(f"⚠️ La zone dessinée est plus petite que l'union des parcelles")
+            print(f"   Zone: {zone_width:.6f}° x {zone_height:.6f}°")
+            print(f"   Union parcelles: {union_width:.6f}° x {union_height:.6f}°")
+            print(f"   Utilisation du bbox de l'union des parcelles comme minimum")
+            bbox_union = bbox_union_parcelles
+        else:
+            # La zone est plus grande, mais on doit quand même s'assurer qu'on couvre toutes les parcelles
+            # Utiliser l'union de la zone et de toutes les parcelles
+            try:
+                geometry_union_with_zone = zone.geometry.union(geometry_union)
+                bbox_union = geometry_union_with_zone.extent
+                print(f"✅ Bbox calculé comme union de la zone et des parcelles")
+            except Exception as e:
+                print(f"⚠️ Erreur lors de l'union zone/parcelles, utilisation de l'union des parcelles: {e}")
+                bbox_union = bbox_union_parcelles
+        
+        # Ajouter un buffer autour de la bbox pour s'assurer que le téléchargement dépasse des parcelles
+        # Buffer de 500 mètres (environ 0.0045 degrés à la latitude de la France)
+        # Calculer un buffer proportionnel à la taille de la bbox
+        minx, miny, maxx, maxy = bbox_union
+        width = maxx - minx
+        height = maxy - miny
+        
+        # Buffer de 5% de la taille de la bbox, avec un minimum de 500m (~0.0045 degrés)
+        buffer_lon = max(width * 0.05, 0.0045)
+        buffer_lat = max(height * 0.05, 0.0045)
+        
+        # Étendre la bbox avec le buffer
+        bbox_union_buffered = (
+            minx - buffer_lon,
+            miny - buffer_lat,
+            maxx + buffer_lon,
+            maxy + buffer_lat
+        )
+        
+        bbox_polygon = Polygon.from_bbox(bbox_union_buffered)
+        
+        print(f"✅ Bbox englobante calculée: {bbox_union}")
+        print(f"✅ Bbox avec buffer (5% min 500m): {bbox_union_buffered}")
+        print(f"   Buffer appliqué: lon={buffer_lon:.6f}°, lat={buffer_lat:.6f}°")
+        
+        # Définir la période pour l'année
+        date_debut_annee = date(annee, 1, 1)
+        from datetime import date as _today_date
+        date_fin_theorique = date(annee, 12, 31)
+        date_fin_annee = min(date_fin_theorique, _today_date.today())
+        
+        # Lister les images disponibles
+        images_disponibles = self.sentinel_service.lister_images_disponibles(
+            bbox_polygon,
+            date_debut_annee.strftime('%Y-%m-%d'),
+            date_fin_annee.strftime('%Y-%m-%d'),
+            max_cloud_cover=100
+        )
+        images_disponibles.sort(key=lambda img: img.get('date'), reverse=True)
+        
+        print(f"📥 {len(images_disponibles)} image(s) disponible(s) pour la bbox englobante")
+        
+        if not images_disponibles:
+            print(f"⚠️ Aucune image disponible, utilisation de la méthode par périodes hebdomadaires")
+            periodes = list(reversed(self._generer_periodes_hebdomadaires(annee)))
+            # Pour simplifier, on utilise la méthode classique par période
+            # TODO: Implémenter le téléchargement optimisé par période
+            return {}
+        
+        resultats_par_parcelle = {}
+        import os
+        from django.conf import settings
+        
+        # Créer un répertoire temporaire pour les images brutes (sans découpage)
+        temp_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"zone_{zone.id}_{annee}_temp")
+        os.makedirs(temp_dir, exist_ok=True)
+        
+        # Télécharger les bandes pour chaque image disponible
+        for idx, image_info in enumerate(images_disponibles):
+            image_date = image_info['date']
+            
+            if idx > 0:
+                delay = 0.1
+                print(f"Attente de {delay}s avant le téléchargement suivant...")
+                time.sleep(delay)
+            
+            # Utiliser une fenêtre de ±1 jour autour de la date de l'image
+            date_debut_image = image_date - timedelta(days=1)
+            date_fin_image = image_date + timedelta(days=1)
+            
+            print(f"\n📥 Téléchargement optimisé pour l'image du {image_date}")
+            
+            # Télécharger toutes les bandes pour cette image (SANS découpage)
+            resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
+                bbox_polygon,
+                date_debut_image.strftime('%Y-%m-%d'),
+                date_fin_image.strftime('%Y-%m-%d'),
+                resolution=resolution,
+                save_dir=temp_dir,
+                parcelle_geometry=None  # Pas de découpage à ce stade
+            )
+            
+            if not resultats_bandes:
+                print(f"⚠️ Aucune bande téléchargée pour l'image du {image_date}")
+                continue
+            
+            # Séparer les bandes de réflectance et les bandes CLP/SCL
+            bandes_reflectance = [r for r in resultats_bandes if r['bande'] not in ['ALL', 'CLP', 'SCL']]
+            bande_clp = next((r for r in resultats_bandes if r['bande'] == 'CLP'), None)
+            bande_scl = next((r for r in resultats_bandes if r['bande'] == 'SCL'), None)
+            
+            # Pour chaque parcelle, découper les images téléchargées
+            for parcelle in parcelles:
+                if not parcelle.geometry:
+                    continue
+                
+                # Récupérer ou créer l'analyse pour cette parcelle
+                analyse, _ = AnalyseCulture.objects.get_or_create(
+                    parcelle=parcelle,
+                    annee=annee,
+                    defaults={'zone': zone}
+                )
+                
+                # Créer le répertoire de destination pour cette parcelle
+                save_dir_parcelle = os.path.join(
+                    settings.MEDIA_ROOT, 
+                    'bandes_sentinel', 
+                    f"{parcelle.code_parcelle}_{annee}"
+                )
+                os.makedirs(save_dir_parcelle, exist_ok=True)
+                
+                # IMPORTANT: Calculer les cloud_ratio sur la parcelle découpée
+                cloud_ratio_clp_parcelle = None
+                cloud_ratio_scl_parcelle = None
+                
+                # Découper CLP et SCL pour cette parcelle et calculer les cloud_ratio
+                if bande_clp:
+                    try:
+                        from PIL import Image
+                        import numpy as np
+                        
+                        clp_path_brut = bande_clp['file_path']
+                        clp_img_brute = Image.open(clp_path_brut)
+                        # CLP est normalisé 0-1, charger comme float puis multiplier par 255 pour avoir 0-255
+                        clp_array = np.array(clp_img_brute.convert('L'), dtype=np.float32) / 255.0
+                        
+                        bbox_coords_clp = bande_clp.get('bbox')
+                        if bbox_coords_clp:
+                            # Créer un masque pour la parcelle
+                            minx, miny, maxx, maxy = bbox_coords_clp
+                            height, width = clp_array.shape
+                            
+                            if SHAPELY_AVAILABLE:
+                                from shapely.geometry import shape
+                                geojson_geom = json.loads(parcelle.geometry.geojson)
+                                geom_shapely = shape(geojson_geom)
+                                
+                                # Créer un masque pour la parcelle
+                                mask_array = np.zeros((height, width), dtype=np.uint8)
+                                if geom_shapely.geom_type == 'Polygon':
+                                    exterior_coords = geom_shapely.exterior.coords
+                                    pixel_coords = []
+                                    for lon, lat in exterior_coords:
+                                        x = int(((lon - minx) / (maxx - minx)) * width)
+                                        y = int(((maxy - lat) / (maxy - miny)) * height)
+                                        pixel_coords.append((x, y))
+                                    
+                                    # Remplir le masque
+                                    from PIL import Image, ImageDraw
+                                    mask_img = Image.new('L', (width, height), 0)
+                                    draw = ImageDraw.Draw(mask_img)
+                                    draw.polygon(pixel_coords, fill=255)
+                                    mask_array = np.array(mask_img, dtype=np.uint8)
+                                
+                                # Calculer cloud_ratio_clp sur la partie découpée
+                                clp_masked = np.where(mask_array == 255, clp_array, np.nan)
+                                clp_valid = clp_masked[~np.isnan(clp_masked)]
+                                if clp_valid.size > 0:
+                                    cloud_ratio_clp_parcelle = float(np.mean(clp_valid >= 0.4))
+                                    print(f"  Cloud ratio CLP (parcelle {parcelle.code_parcelle}): {cloud_ratio_clp_parcelle:.2%}")
+                    except Exception as e:
+                        print(f"⚠️ Erreur lors du calcul CLP pour la parcelle {parcelle.code_parcelle}: {e}")
+                
+                if bande_scl:
+                    try:
+                        from PIL import Image
+                        import numpy as np
+                        
+                        scl_path_brut = bande_scl['file_path']
+                        scl_img_brute = Image.open(scl_path_brut)
+                        # SCL est en valeurs 0-11, charger directement
+                        scl_array = np.array(scl_img_brute.convert('L'), dtype=np.int32)
+                        
+                        bbox_coords_scl = bande_scl.get('bbox')
+                        if bbox_coords_scl:
+                            # Créer un masque pour la parcelle
+                            minx, miny, maxx, maxy = bbox_coords_scl
+                            height, width = scl_array.shape
+                            
+                            if SHAPELY_AVAILABLE:
+                                from shapely.geometry import shape
+                                geojson_geom = json.loads(parcelle.geometry.geojson)
+                                geom_shapely = shape(geojson_geom)
+                                
+                                # Créer un masque pour la parcelle
+                                mask_array = np.zeros((height, width), dtype=np.uint8)
+                                if geom_shapely.geom_type == 'Polygon':
+                                    exterior_coords = geom_shapely.exterior.coords
+                                    pixel_coords = []
+                                    for lon, lat in exterior_coords:
+                                        x = int(((lon - minx) / (maxx - minx)) * width)
+                                        y = int(((maxy - lat) / (maxy - miny)) * height)
+                                        pixel_coords.append((x, y))
+                                    
+                                    # Remplir le masque
+                                    from PIL import Image, ImageDraw
+                                    mask_img = Image.new('L', (width, height), 0)
+                                    draw = ImageDraw.Draw(mask_img)
+                                    draw.polygon(pixel_coords, fill=255)
+                                    mask_array = np.array(mask_img, dtype=np.uint8)
+                                
+                                # Calculer cloud_ratio_scl sur la partie découpée
+                                scl_masked = np.where(mask_array == 255, scl_array, -1)
+                                scl_valid = scl_masked[scl_masked >= 0]
+                                if scl_valid.size > 0:
+                                    scl_mask_clouds = np.isin(scl_valid, [3, 8, 9, 10, 11])
+                                    cloud_ratio_scl_parcelle = float(np.mean(scl_mask_clouds))
+                                    print(f"  Cloud ratio SCL (parcelle {parcelle.code_parcelle}): {cloud_ratio_scl_parcelle:.2%}")
+                    except Exception as e:
+                        print(f"⚠️ Erreur lors du calcul SCL pour la parcelle {parcelle.code_parcelle}: {e}")
+                
+                # Utiliser les cloud_ratio calculés sur la parcelle (ou None si non disponibles)
+                cloud_ratio_parcelle = cloud_ratio_clp_parcelle if cloud_ratio_clp_parcelle is not None else cloud_ratio_scl_parcelle
+                
+                # Découper chaque bande de réflectance selon la géométrie de la parcelle
+                for resultat_bande in bandes_reflectance:
+                    nom_bande = resultat_bande['bande']
+                    file_path_brut = resultat_bande['file_path']
+                    
+                    # Nom du fichier découpé
+                    date_debut_str = date_debut_image.strftime('%Y-%m-%d')
+                    date_fin_str = date_fin_image.strftime('%Y-%m-%d')
+                    nom_fichier_decoupe = f"bande_{nom_bande}_{date_debut_str}_{date_fin_str}.png"
+                    file_path_decoupe = os.path.join(save_dir_parcelle, nom_fichier_decoupe)
+                    
+                    # Charger l'image brute et la découper
+                    try:
+                        from PIL import Image
+                        import numpy as np
+                        
+                        # Charger l'image brute
+                        img_brute = Image.open(file_path_brut)
+                        img_array = np.array(img_brute.convert('L'), dtype=np.uint8)
+                        
+                        # Vérifier les dimensions de l'image
+                        expected_size = resultat_bande.get('size')  # (width, height)
+                        actual_size = (img_array.shape[1], img_array.shape[0])  # (width, height)
+                        
+                        print(f"  Image brute chargée: {file_path_brut}")
+                        print(f"  Dimensions attendues: {expected_size}, dimensions réelles: {actual_size}")
+                        
+                        # Découper selon la géométrie de la parcelle
+                        bbox_coords = resultat_bande.get('bbox')
+                        if bbox_coords:
+                            # Vérifier que la géométrie de la parcelle intersecte avec le bbox
+                            from django.contrib.gis.geos import Polygon as GeoPolygon
+                            bbox_polygon = GeoPolygon.from_bbox(bbox_coords)
+                            if not parcelle.geometry.intersects(bbox_polygon):
+                                print(f"⚠️ La géométrie de la parcelle {parcelle.code_parcelle} n'intersecte pas avec le bbox de l'image")
+                                print(f"  Bbox image: {bbox_coords}")
+                                print(f"  Bbox parcelle: {parcelle.geometry.extent}")
+                                continue
+                            
+                            # Vérifier que les dimensions de l'image correspondent au bbox
+                            # Le bbox devrait correspondre aux dimensions de l'image téléchargée
+                            expected_size = resultat_bande.get('size')  # (width, height)
+                            if expected_size:
+                                expected_width, expected_height = expected_size
+                                actual_width, actual_height = img_array.shape[1], img_array.shape[0]
+                                if expected_width != actual_width or expected_height != actual_height:
+                                    print(f"⚠️ Dimensions inattendues: attendu {expected_width}x{expected_height}, réel {actual_width}x{actual_height}")
+                                    print(f"  Le bbox pourrait ne pas correspondre à l'image téléchargée")
+                            
+                            clipped_path = self.sentinel_service._decouper_image_parcelle(
+                                img_array,
+                                bbox_coords,
+                                parcelle.geometry,
+                                file_path_decoupe
+                            )
+                            
+                            if clipped_path:
+                                # Créer l'enregistrement BandeSentinel avec les cloud_ratio calculés sur la parcelle
+                                resultat_decoupe = {
+                                    'bande': nom_bande,
+                                    'file_path': clipped_path,
+                                    'bbox': bbox_coords,
+                                    'size': resultat_bande.get('size'),
+                                    'resolution': resolution,
+                                    'cloud_ratio': cloud_ratio_parcelle,
+                                    'cloud_ratio_clp': cloud_ratio_clp_parcelle,
+                                    'cloud_ratio_scl': cloud_ratio_scl_parcelle
+                                }
+                                
+                                bande = self._creer_bande_sentinel(
+                                    analyse,
+                                    parcelle,
+                                    resultat_decoupe,
+                                    image_date,
+                                    image_date,
+                                    resolution,
+                                    metadata_extra={
+                                        'cloud_cover': image_info.get('cloud_cover'),
+                                        'tile_id': image_info.get('tile_id'),
+                                        'item_id': image_info.get('item_id'),
+                                        'cloud_ratio': cloud_ratio_parcelle,
+                                        'cloud_ratio_clp': cloud_ratio_clp_parcelle,
+                                        'cloud_ratio_scl': cloud_ratio_scl_parcelle,
+                                        'telecharge_mode': 'optimise'
+                                    },
+                                    geometry=parcelle.geometry
+                                )
+                                
+                                if bande:
+                                    if parcelle.id not in resultats_par_parcelle:
+                                        resultats_par_parcelle[parcelle.id] = 0
+                                    resultats_par_parcelle[parcelle.id] += 1
+                    except Exception as e:
+                        print(f"⚠️ Erreur lors du découpage pour la parcelle {parcelle.code_parcelle}, bande {nom_bande}: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        continue
+        
+        # Nettoyer le répertoire temporaire
+        try:
+            import shutil
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            print(f"✅ Répertoire temporaire nettoyé: {temp_dir}")
+        except Exception as e:
+            print(f"⚠️ Erreur lors du nettoyage du répertoire temporaire: {e}")
+        
+        print(f"✅ Téléchargement optimisé terminé: {sum(resultats_par_parcelle.values())} bande(s) créée(s) au total")
+        return resultats_par_parcelle
+    
+    def telecharger_bandes_zone_optimise_n1(self, zone, annee, parcelles_n1, resolution=10):
+        """
+        OPTIMISATION: Télécharge les bandes une seule fois pour toutes les parcelles n-1 d'une zone,
+        puis découpe les images selon chaque parcelle n-1.
+        
+        Similaire à telecharger_bandes_zone_optimise mais pour les parcelles n-1 :
+        - Utilise les géométries des parcelles n-1 pour le découpage
+        - Télécharge les bandes pour l'année n (pas n-1)
+        
+        Args:
+            zone: ZoneAnalyse
+            annee: Année d'analyse (année n)
+            parcelles_n1: QuerySet des parcelles de l'année n-1
+            resolution: Résolution en mètres (10, 20, ou 60)
+        
+        Returns:
+            Dict avec le nombre de bandes créées par parcelle
+        """
+        from django.contrib.gis.geos import MultiPolygon
+        
+        if not parcelles_n1.exists():
+            print(f"⚠️ Aucune parcelle n-1 trouvée pour la zone {zone.id}")
+            return {}
+        
+        print(f"📦 Mode optimisé n-1: {parcelles_n1.count()} parcelle(s) n-1 trouvée(s) pour la zone {zone.id}")
+        
+        # Calculer une bbox englobante pour toutes les parcelles n-1
+        geometries_parcelles = [p.geometry for p in parcelles_n1 if p.geometry]
+        if not geometries_parcelles:
+            print(f"⚠️ Aucune géométrie valide pour les parcelles n-1")
+            return {}
+        
+        # Créer une union de toutes les géométries pour obtenir la bbox englobante
+        geometry_union = geometries_parcelles[0]
+        for geom in geometries_parcelles[1:]:
+            try:
+                geometry_union = geometry_union.union(geom)
+            except Exception as e:
+                print(f"⚠️ Erreur lors de l'union des géométries n-1: {e}")
+                continue
+        
+        # Extraire la bbox de l'union des parcelles n-1
+        bbox_union_parcelles = geometry_union.extent  # (minx, miny, maxx, maxy)
+        
+        # Extraire la bbox de la zone dessinée
+        bbox_zone = zone.geometry.extent  # (minx, miny, maxx, maxy)
+        
+        # Calculer les dimensions de la zone et de l'union des parcelles
+        zone_minx, zone_miny, zone_maxx, zone_maxy = bbox_zone
+        zone_width = zone_maxx - zone_minx
+        zone_height = zone_maxy - zone_miny
+        
+        union_minx, union_miny, union_maxx, union_maxy = bbox_union_parcelles
+        union_width = union_maxx - union_minx
+        union_height = union_maxy - union_miny
+        
+        # Vérifier si la zone est plus petite que l'union des parcelles
+        # Si c'est le cas, utiliser au moins la taille de l'union des parcelles
+        bbox_union = bbox_union_parcelles  # Par défaut, utiliser l'union des parcelles
+        
+        # Si la zone est plus petite que l'union des parcelles, utiliser l'union des parcelles
+        if zone_width < union_width or zone_height < union_height:
+            print(f"⚠️ La zone dessinée est plus petite que l'union des parcelles n-1")
+            print(f"   Zone: {zone_width:.6f}° x {zone_height:.6f}°")
+            print(f"   Union parcelles n-1: {union_width:.6f}° x {union_height:.6f}°")
+            print(f"   Utilisation du bbox de l'union des parcelles n-1 comme minimum")
+            bbox_union = bbox_union_parcelles
+        else:
+            # La zone est plus grande, mais on doit quand même s'assurer qu'on couvre toutes les parcelles
+            # Utiliser l'union de la zone et de toutes les parcelles
+            try:
+                geometry_union_with_zone = zone.geometry.union(geometry_union)
+                bbox_union = geometry_union_with_zone.extent
+                print(f"✅ Bbox calculé comme union de la zone et des parcelles n-1")
+            except Exception as e:
+                print(f"⚠️ Erreur lors de l'union zone/parcelles n-1, utilisation de l'union des parcelles: {e}")
+                bbox_union = bbox_union_parcelles
+        
+        # Ajouter un buffer autour de la bbox pour s'assurer que le téléchargement dépasse des parcelles
+        minx, miny, maxx, maxy = bbox_union
+        width = maxx - minx
+        height = maxy - miny
+        
+        # Buffer de 5% de la taille de la bbox, avec un minimum de 500m (~0.0045 degrés)
+        buffer_lon = max(width * 0.05, 0.0045)
+        buffer_lat = max(height * 0.05, 0.0045)
+        
+        # Étendre la bbox avec le buffer
+        bbox_union_buffered = (
+            minx - buffer_lon,
+            miny - buffer_lat,
+            maxx + buffer_lon,
+            maxy + buffer_lat
+        )
+        
+        bbox_polygon = Polygon.from_bbox(bbox_union_buffered)
+        
+        print(f"✅ Bbox englobante calculée pour parcelles n-1: {bbox_union}")
+        print(f"✅ Bbox avec buffer (5% min 500m): {bbox_union_buffered}")
+        
+        # Définir la période pour l'année n (pas n-1)
+        date_debut_annee = date(annee, 1, 1)
+        from datetime import date as _today_date
+        date_fin_theorique = date(annee, 12, 31)
+        date_fin_annee = min(date_fin_theorique, _today_date.today())
+        
+        # Lister les images disponibles pour l'année n
+        images_disponibles = self.sentinel_service.lister_images_disponibles(
+            bbox_polygon,
+            date_debut_annee.strftime('%Y-%m-%d'),
+            date_fin_annee.strftime('%Y-%m-%d'),
+            max_cloud_cover=100
+        )
+        images_disponibles.sort(key=lambda img: img.get('date'), reverse=True)
+        
+        print(f"📥 {len(images_disponibles)} image(s) disponible(s) pour la bbox englobante (année {annee})")
+        
+        if not images_disponibles:
+            print(f"⚠️ Aucune image disponible pour l'année {annee}, pas de téléchargement pour parcelles n-1")
+            return {}
+        
+        resultats_par_parcelle = {}
+        import os
+        from django.conf import settings
+        
+        # Créer un répertoire temporaire pour les images brutes (sans découpage)
+        temp_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"zone_{zone.id}_{annee}_n1_temp")
+        os.makedirs(temp_dir, exist_ok=True)
+        
+        # Télécharger les bandes pour chaque image disponible
+        for idx, image_info in enumerate(images_disponibles):
+            image_date = image_info['date']
+            
+            if idx > 0:
+                delay = 0.1
+                print(f"Attente de {delay}s avant le téléchargement suivant...")
+                time.sleep(delay)
+            
+            # Utiliser une fenêtre de ±1 jour autour de la date de l'image
+            date_debut_image = image_date - timedelta(days=1)
+            date_fin_image = image_date + timedelta(days=1)
+            
+            print(f"\n📥 Téléchargement optimisé n-1 pour l'image du {image_date}")
+            
+            # Télécharger toutes les bandes pour cette image (SANS découpage)
+            resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
+                bbox_polygon,
+                date_debut_image.strftime('%Y-%m-%d'),
+                date_fin_image.strftime('%Y-%m-%d'),
+                resolution=resolution,
+                save_dir=temp_dir,
+                parcelle_geometry=None  # Pas de découpage à ce stade
+            )
+            
+            if not resultats_bandes:
+                print(f"⚠️ Aucune bande téléchargée pour l'image du {image_date}")
+                continue
+            
+            # Séparer les bandes de réflectance et les bandes CLP/SCL
+            bandes_reflectance = [r for r in resultats_bandes if r['bande'] not in ['ALL', 'CLP', 'SCL']]
+            bande_clp = next((r for r in resultats_bandes if r['bande'] == 'CLP'), None)
+            bande_scl = next((r for r in resultats_bandes if r['bande'] == 'SCL'), None)
+            
+            # Pour chaque parcelle n-1, découper les images téléchargées
+            for parcelle_n1 in parcelles_n1:
+                if not parcelle_n1.geometry:
+                    continue
+                
+                # Récupérer l'analyse pour cette parcelle n-1 (créée dans analyser_zone)
+                try:
+                    analyse = AnalyseCulture.objects.get(
+                        parcelle=parcelle_n1,
+                        annee=annee
+                    )
+                except AnalyseCulture.DoesNotExist:
+                    continue
+                
+                # Créer le répertoire de destination pour cette parcelle
+                save_dir_parcelle = os.path.join(
+                    settings.MEDIA_ROOT, 
+                    'bandes_sentinel', 
+                    f"{parcelle_n1.code_parcelle}_{annee}"
+                )
+                os.makedirs(save_dir_parcelle, exist_ok=True)
+                
+                # IMPORTANT: Calculer les cloud_ratio sur la parcelle découpée
+                cloud_ratio_clp_parcelle = None
+                cloud_ratio_scl_parcelle = None
+                
+                # Découper CLP et SCL pour cette parcelle et calculer les cloud_ratio
+                # (même logique que dans telecharger_bandes_zone_optimise)
+                if bande_clp:
+                    try:
+                        from PIL import Image
+                        import numpy as np
+                        
+                        clp_path_brut = bande_clp['file_path']
+                        clp_img_brute = Image.open(clp_path_brut)
+                        clp_array = np.array(clp_img_brute.convert('L'), dtype=np.float32) / 255.0
+                        
+                        bbox_coords_clp = bande_clp.get('bbox')
+                        if bbox_coords_clp:
+                            minx, miny, maxx, maxy = bbox_coords_clp
+                            height, width = clp_array.shape
+                            
+                            if SHAPELY_AVAILABLE:
+                                from shapely.geometry import shape
+                                geojson_geom = json.loads(parcelle_n1.geometry.geojson)
+                                geom_shapely = shape(geojson_geom)
+                                
+                                from PIL import Image, ImageDraw
+                                mask_img = Image.new('L', (width, height), 0)
+                                draw = ImageDraw.Draw(mask_img)
+                                
+                                if geom_shapely.geom_type == 'Polygon':
+                                    exterior_coords = geom_shapely.exterior.coords
+                                    pixel_coords = []
+                                    for lon, lat in exterior_coords:
+                                        x = int(((lon - minx) / (maxx - minx)) * width)
+                                        y = int(((maxy - lat) / (maxy - miny)) * height)
+                                        pixel_coords.append((x, y))
+                                    
+                                    draw.polygon(pixel_coords, fill=255)
+                                
+                                mask_array = np.array(mask_img, dtype=np.uint8)
+                                clp_masked = np.where(mask_array == 255, clp_array, np.nan)
+                                clp_valid = clp_masked[~np.isnan(clp_masked)]
+                                if clp_valid.size > 0:
+                                    cloud_ratio_clp_parcelle = float(np.mean(clp_valid >= 0.4))
+                                    print(f"  Cloud ratio CLP (parcelle n-1 {parcelle_n1.code_parcelle}): {cloud_ratio_clp_parcelle:.2%}")
+                    except Exception as e:
+                        print(f"⚠️ Erreur lors du calcul CLP pour la parcelle n-1 {parcelle_n1.code_parcelle}: {e}")
+                
+                if bande_scl:
+                    try:
+                        from PIL import Image
+                        import numpy as np
+                        
+                        scl_path_brut = bande_scl['file_path']
+                        scl_img_brute = Image.open(scl_path_brut)
+                        scl_array = np.array(scl_img_brute.convert('L'), dtype=np.int32)
+                        
+                        bbox_coords_scl = bande_scl.get('bbox')
+                        if bbox_coords_scl:
+                            minx, miny, maxx, maxy = bbox_coords_scl
+                            height, width = scl_array.shape
+                            
+                            if SHAPELY_AVAILABLE:
+                                from shapely.geometry import shape
+                                geojson_geom = json.loads(parcelle_n1.geometry.geojson)
+                                geom_shapely = shape(geojson_geom)
+                                
+                                from PIL import Image, ImageDraw
+                                mask_img = Image.new('L', (width, height), 0)
+                                draw = ImageDraw.Draw(mask_img)
+                                
+                                if geom_shapely.geom_type == 'Polygon':
+                                    exterior_coords = geom_shapely.exterior.coords
+                                    pixel_coords = []
+                                    for lon, lat in exterior_coords:
+                                        x = int(((lon - minx) / (maxx - minx)) * width)
+                                        y = int(((maxy - lat) / (maxy - miny)) * height)
+                                        pixel_coords.append((x, y))
+                                    
+                                    draw.polygon(pixel_coords, fill=255)
+                                
+                                mask_array = np.array(mask_img, dtype=np.uint8)
+                                scl_masked = np.where(mask_array == 255, scl_array, -1)
+                                scl_valid = scl_masked[scl_masked >= 0]
+                                if scl_valid.size > 0:
+                                    scl_mask_clouds = np.isin(scl_valid, [3, 8, 9, 10, 11])
+                                    cloud_ratio_scl_parcelle = float(np.mean(scl_mask_clouds))
+                                    print(f"  Cloud ratio SCL (parcelle n-1 {parcelle_n1.code_parcelle}): {cloud_ratio_scl_parcelle:.2%}")
+                    except Exception as e:
+                        print(f"⚠️ Erreur lors du calcul SCL pour la parcelle n-1 {parcelle_n1.code_parcelle}: {e}")
+                
+                # Utiliser les cloud_ratio calculés sur la parcelle (ou None si non disponibles)
+                cloud_ratio_parcelle = cloud_ratio_clp_parcelle if cloud_ratio_clp_parcelle is not None else cloud_ratio_scl_parcelle
+                
+                # Découper chaque bande de réflectance selon la géométrie de la parcelle n-1
+                for resultat_bande in bandes_reflectance:
+                    nom_bande = resultat_bande['bande']
+                    file_path_brut = resultat_bande['file_path']
+                    
+                    # Nom du fichier découpé
+                    date_debut_str = date_debut_image.strftime('%Y-%m-%d')
+                    date_fin_str = date_fin_image.strftime('%Y-%m-%d')
+                    nom_fichier_decoupe = f"bande_{nom_bande}_{date_debut_str}_{date_fin_str}.png"
+                    file_path_decoupe = os.path.join(save_dir_parcelle, nom_fichier_decoupe)
+                    
+                    # Charger l'image brute et la découper
+                    try:
+                        from PIL import Image
+                        import numpy as np
+                        
+                        # Charger l'image brute
+                        img_brute = Image.open(file_path_brut)
+                        img_array = np.array(img_brute.convert('L'), dtype=np.uint8)
+                        
+                        # Découper selon la géométrie de la parcelle n-1
+                        bbox_coords = resultat_bande.get('bbox')
+                        if bbox_coords:
+                            from django.contrib.gis.geos import Polygon as GeoPolygon
+                            bbox_polygon = GeoPolygon.from_bbox(bbox_coords)
+                            if not parcelle_n1.geometry.intersects(bbox_polygon):
+                                print(f"⚠️ La géométrie de la parcelle n-1 {parcelle_n1.code_parcelle} n'intersecte pas avec le bbox de l'image")
+                                continue
+                            
+                            clipped_path = self.sentinel_service._decouper_image_parcelle(
+                                img_array,
+                                bbox_coords,
+                                parcelle_n1.geometry,  # Utiliser la géométrie n-1
+                                file_path_decoupe
+                            )
+                            
+                            if clipped_path:
+                                # Créer l'enregistrement BandeSentinel avec les cloud_ratio calculés sur la parcelle
+                                resultat_decoupe = {
+                                    'bande': nom_bande,
+                                    'file_path': clipped_path,
+                                    'bbox': bbox_coords,
+                                    'size': resultat_bande.get('size'),
+                                    'resolution': resolution,
+                                    'cloud_ratio': cloud_ratio_parcelle,
+                                    'cloud_ratio_clp': cloud_ratio_clp_parcelle,
+                                    'cloud_ratio_scl': cloud_ratio_scl_parcelle
+                                }
+                                
+                                bande = self._creer_bande_sentinel(
+                                    analyse,
+                                    parcelle_n1,
+                                    resultat_decoupe,
+                                    image_date,
+                                    image_date,
+                                    resolution,
+                                    metadata_extra={
+                                        'cloud_cover': image_info.get('cloud_cover'),
+                                        'tile_id': image_info.get('tile_id'),
+                                        'item_id': image_info.get('item_id'),
+                                        'cloud_ratio': cloud_ratio_parcelle,
+                                        'cloud_ratio_clp': cloud_ratio_clp_parcelle,
+                                        'cloud_ratio_scl': cloud_ratio_scl_parcelle,
+                                        'telecharge_mode': 'optimise_n1'
+                                    },
+                                    geometry=parcelle_n1.geometry
+                                )
+                                
+                                if bande:
+                                    if parcelle_n1.id not in resultats_par_parcelle:
+                                        resultats_par_parcelle[parcelle_n1.id] = 0
+                                    resultats_par_parcelle[parcelle_n1.id] += 1
+                    except Exception as e:
+                        print(f"⚠️ Erreur lors du découpage pour la parcelle n-1 {parcelle_n1.code_parcelle}, bande {nom_bande}: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        continue
+        
+        # Nettoyer le répertoire temporaire
+        try:
+            import shutil
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            print(f"✅ Répertoire temporaire nettoyé: {temp_dir}")
+        except Exception as e:
+            print(f"⚠️ Erreur lors du nettoyage du répertoire temporaire: {e}")
+        
+        print(f"✅ Téléchargement optimisé n-1 terminé: {sum(resultats_par_parcelle.values())} bande(s) créée(s) au total")
+        return resultats_par_parcelle
+    
     def telecharger_bandes_analyse(self, analyse, periode=None, resolution=10, geometry_override=None):
         """
         Télécharge toutes les bandes spectrales Sentinel Hub pour une analyse
@@ -1929,17 +3086,17 @@ class CultureIdentificationService:
         """
         parcelle = analyse.parcelle if hasattr(analyse, 'parcelle') else None
         
-        # IMPORTANT: Utiliser TOUJOURS la géométrie de la parcelle pour le téléchargement si elle existe
-        # Ne pas utiliser la géométrie de la zone si une parcelle existe
+        # IMPORTANT: Utiliser TOUJOURS la géométrie de la zone pour le téléchargement
+        # Le découpage se fera ensuite avec la géométrie de la parcelle si elle existe
         # geometry_override peut être utilisé pour forcer une géométrie spécifique (ex: parcelle n-1)
         if geometry_override:
             geometry = geometry_override
-        elif parcelle and parcelle.geometry:
-            # Priorité 1: Géométrie de la parcelle
-            geometry = parcelle.geometry
         elif analyse and hasattr(analyse, 'zone') and analyse.zone and analyse.zone.geometry:
-            # Priorité 2: Géométrie de la zone (seulement si pas de parcelle)
+            # Priorité 1: Géométrie de la zone (toujours utiliser la zone pour le téléchargement)
             geometry = analyse.zone.geometry
+        elif parcelle and parcelle.geometry:
+            # Fallback: Géométrie de la parcelle si pas de zone
+            geometry = parcelle.geometry
         else:
             geometry = None
         
@@ -1948,10 +3105,12 @@ class CultureIdentificationService:
         parcelle_geometry_for_clipping = parcelle.geometry if parcelle and parcelle.geometry else geometry
         
         # Log pour debug
-        if parcelle and parcelle.geometry:
-            print(f"✅ Utilisation de la géométrie de la parcelle {parcelle.code_parcelle} pour le téléchargement")
+        if analyse and hasattr(analyse, 'zone') and analyse.zone and analyse.zone.geometry:
+            print(f"✅ Utilisation de la géométrie de la zone {analyse.zone.id} pour le téléchargement")
+            if parcelle and parcelle.geometry:
+                print(f"   Découpage se fera avec la géométrie de la parcelle {parcelle.code_parcelle}")
         elif geometry:
-            print(f"⚠️ Utilisation de la géométrie de la zone (pas de parcelle) pour le téléchargement")
+            print(f"⚠️ Utilisation de la géométrie de la parcelle (pas de zone) pour le téléchargement")
         
         code_support = parcelle.code_parcelle if parcelle else f"zone_{analyse.zone.id if analyse and hasattr(analyse, 'zone') and analyse.zone else 'sans_parcelle'}"
         if geometry is None:
@@ -2003,21 +3162,21 @@ class CultureIdentificationService:
                 # Télécharger toutes les bandes pour cette période
                 save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"{code_support}_{annee}")
                 os.makedirs(save_dir, exist_ok=True)
-                
-                resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
+            
+            resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
                     geometry,
-                    date_debut_date.strftime('%Y-%m-%d'),
-                    date_fin_date.strftime('%Y-%m-%d'),
-                    resolution=resolution,
+                date_debut_date.strftime('%Y-%m-%d'),
+                date_fin_date.strftime('%Y-%m-%d'),
+                resolution=resolution,
                     save_dir=save_dir,
                     parcelle_geometry=parcelle_geometry_for_clipping
-                )
-                
+            )
+            
                 # Créer un enregistrement pour chaque bande
-                for resultat_bande in resultats_bandes:
-                    if resultat_bande['bande'] == 'ALL':
-                        continue
-                    
+            for resultat_bande in resultats_bandes:
+                if resultat_bande['bande'] == 'ALL':
+                    continue
+                
                     bande = self._creer_bande_sentinel(
                         analyse, parcelle, resultat_bande, date_debut_date, date_fin_date, resolution,
                         metadata_extra={
@@ -2069,7 +3228,7 @@ class CultureIdentificationService:
                         analyse, parcelle, resultat_bande, image_date, image_date, resolution,
                         metadata_extra={
                             'cloud_cover': image_info.get('cloud_cover'),
-                            'tile_id': image_info.get('tile_id'),
+                                       'tile_id': image_info.get('tile_id'),
                             'item_id': image_info.get('item_id'),
                             'cloud_ratio': resultat_bande.get('cloud_ratio'),
                             'cloud_ratio_clp': resultat_bande.get('cloud_ratio_clp'),
@@ -2147,7 +3306,7 @@ class CultureIdentificationService:
                     extent = geom_source.extent  # [minx, miny, maxx, maxy]
                     if extent and len(extent) == 4:
                         bbox_data = list(extent)
-                        print(f"Bbox calculé depuis la géométrie disponible: {bbox_data}")
+                    print(f"Bbox calculé depuis la géométrie disponible: {bbox_data}")
                 except Exception as e:
                     print(f"Erreur lors du calcul du bbox depuis la géométrie: {e}")
             

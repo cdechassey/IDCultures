@@ -7,5 +7,5 @@ WORKERS=${CELERY_WORKERS:-8}
 echo "Démarrage de Celery avec $WORKERS workers..."
 
 # Démarrer Celery avec le nombre de workers configuré
-exec celery -A config worker --loglevel=info --concurrency=$WORKERS
+exec celery -A config worker --concurrency=$WORKERS
 

@@ -140,8 +140,19 @@ CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_TRACK_STARTED = True
-CELERY_TASK_TIME_LIMIT = 30 * 60  # 30 minutes max par tâche
-CELERY_TASK_SOFT_TIME_LIMIT = 25 * 60  # 25 minutes soft limit
+CELERY_TASK_TIME_LIMIT = 120 * 60  # 120 minutes (2h) max par tâche (augmenté pour les analyses longues)
+CELERY_TASK_SOFT_TIME_LIMIT = 110 * 60  # 110 minutes soft limit
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1  # Éviter de précharger trop de tâches
 CELERY_WORKER_CONCURRENCY = int(env('CELERY_WORKERS', default='8'))  # Nombre de workers (par défaut: 8)
+
+# Empêcher le redelivery automatique des tâches révoquées
+CELERY_TASK_ACKS_LATE = True  # Les tâches sont acquittées après exécution, pas avant (empêche le redelivery)
+CELERY_TASK_REJECT_ON_WORKER_LOST = True  # Ne pas redélivrer les tâches si le worker est perdu
+CELERY_TASK_IGNORE_RESULT = False  # Garder les résultats pour le suivi
+# Note: Pour Redis, le redelivery se produit si les tâches ne sont pas acquittées.
+# Avec ACKS_LATE=True, les tâches sont acquittées après exécution, ce qui réduit le risque de redelivery.
+
+# Augmenter la limite de champs pour éviter l'erreur TooManyFieldsSent dans l'admin Django
+# Utile quand il y a beaucoup de parcelles TelepacParcelle
+DATA_UPLOAD_MAX_NUMBER_FIELDS = 10000
 

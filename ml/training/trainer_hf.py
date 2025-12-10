@@ -179,3 +179,13 @@ def upload_model_to_hub(
     
     print(f"✅ Modèle uploadé vers https://huggingface.co/{repo_name}")
 
+
+
+
+
+
+
+
+
+
+

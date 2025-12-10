@@ -21,3 +21,13 @@ def debug_task(self):
     """Tâche de debug pour tester Celery"""
     print(f'Request: {self.request!r}')
 
+
+
+
+
+
+
+
+
+
+

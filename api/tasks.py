@@ -15,8 +15,8 @@ import os
 from django.db.models import Q
 
 
-@shared_task(bind=True, name='api.tasks.analyser_zone')
-def analyser_zone_task(self, zone_id, annee, force=False, utiliser_api=True):
+@shared_task(bind=True, name='api.tasks.analyser_zone', time_limit=120*60, soft_time_limit=110*60)
+def analyser_zone_task(self, zone_id, annee, force=False, utiliser_api=True, resume=False):
     """
     Tâche Celery pour analyser une zone
     
@@ -25,6 +25,7 @@ def analyser_zone_task(self, zone_id, annee, force=False, utiliser_api=True):
         annee: Année d'analyse
         force: Force la réanalyse même si l'analyse existe déjà
         utiliser_api: Utiliser l'API Carto IGN pour chercher les parcelles
+        resume: Si True, reprend l'analyse là où elle s'est arrêtée
     
     Returns:
         Dict avec les résultats de l'analyse
@@ -33,14 +34,83 @@ def analyser_zone_task(self, zone_id, annee, force=False, utiliser_api=True):
         zone = ZoneAnalyse.objects.get(pk=zone_id)
         service = CultureIdentificationService()
         
+        # Initialiser ou récupérer la progression
+        if resume:
+            progress = zone.analyse_progress.get(str(annee), {})
+            etape_actuelle = progress.get('etape', 'debut')
+            parcelles_traitees = set(progress.get('parcelles_traitees', []))
+        else:
+            # Nouvelle analyse : réinitialiser la progression
+            if not zone.analyse_progress:
+                zone.analyse_progress = {}
+            zone.analyse_progress[str(annee)] = {
+                'etape': 'debut',
+                'parcelles_traitees': [],
+                'parcelles_total': 0,
+                'status': 'en_cours'
+            }
+            zone.save()
+            etape_actuelle = 'debut'
+            parcelles_traitees = set()
+        
         # Mettre à jour le statut de la tâche
         self.update_state(
             state='PROGRESS',
-            meta={'current': 0, 'total': 100, 'status': f'Analyse de la zone {zone.nom or zone_id} pour {annee}'}
+            meta={
+                'current': 0, 
+                'total': 100, 
+                'status': f'Analyse de la zone {zone.nom or zone_id} pour {annee}',
+                'etape': etape_actuelle,
+                'resume': resume
+            }
         )
         
-        # Analyser la zone
-        analyses = service.analyser_zone(zone, annee, force=force, utiliser_api=utiliser_api)
+        # Fonction callback pour mettre à jour la progression
+        def update_progress(etape, current, total, meta=None):
+            """Met à jour la progression dans la zone et le statut Celery"""
+            if not zone.analyse_progress:
+                zone.analyse_progress = {}
+            if str(annee) not in zone.analyse_progress:
+                zone.analyse_progress[str(annee)] = {}
+            
+            progress = zone.analyse_progress[str(annee)]
+            progress.update({
+                'etape': etape,
+                'current': current,
+                'total': total,
+                'status': 'en_cours'
+            })
+            if meta:
+                progress['meta'] = meta
+            zone.save()
+            
+            # Mettre à jour le statut Celery
+            self.update_state(
+                state='PROGRESS',
+                meta={
+                    'current': current,
+                    'total': total,
+                    'status': f'{etape} - {current}/{total}',
+                    'etape': etape
+                }
+            )
+        
+        # Analyser la zone avec reprise
+        analyses = service.analyser_zone(
+            zone, 
+            annee, 
+            force=force, 
+            utiliser_api=utiliser_api,
+            resume=resume,
+            parcelles_traitees=parcelles_traitees,
+            task_callback=update_progress
+        )
+        
+        # Marquer l'analyse comme terminée
+        if str(annee) in zone.analyse_progress:
+            zone.analyse_progress[str(annee)]['status'] = 'termine'
+            zone.analyse_progress[str(annee)]['etape'] = 'termine'
+            zone.save()
         
         return {
             'zone_id': zone_id,
@@ -48,7 +118,8 @@ def analyser_zone_task(self, zone_id, annee, force=False, utiliser_api=True):
             'annee': annee,
             'analyses_count': len(analyses),
             'analyses_ids': [a.id for a in analyses],
-            'status': 'completed'
+            'status': 'completed',
+            'resumed': resume
         }
     except ZoneAnalyse.DoesNotExist:
         return {
@@ -57,11 +128,48 @@ def analyser_zone_task(self, zone_id, annee, force=False, utiliser_api=True):
             'status': 'failed'
         }
     except Exception as e:
+        # Marquer l'analyse comme interrompue en cas d'erreur
+        try:
+            zone = ZoneAnalyse.objects.get(pk=zone_id)
+            if str(annee) in zone.analyse_progress:
+                zone.analyse_progress[str(annee)]['status'] = 'interrompu'
+                zone.analyse_progress[str(annee)]['error'] = str(e)
+                zone.save()
+        except:
+            pass
         return {
             'zone_id': zone_id,
             'error': str(e),
             'status': 'failed'
         }
+    
+    def _update_progress(self, zone, annee, etape, current, total, meta=None):
+        """Met à jour la progression dans la zone"""
+        if not zone.analyse_progress:
+            zone.analyse_progress = {}
+        if str(annee) not in zone.analyse_progress:
+            zone.analyse_progress[str(annee)] = {}
+        
+        zone.analyse_progress[str(annee)].update({
+            'etape': etape,
+            'current': current,
+            'total': total,
+            'status': 'en_cours'
+        })
+        if meta:
+            zone.analyse_progress[str(annee)]['meta'] = meta
+        zone.save()
+        
+        # Mettre à jour le statut Celery
+        self.update_state(
+            state='PROGRESS',
+            meta={
+                'current': current,
+                'total': total,
+                'status': f'{etape} - {current}/{total}',
+                'etape': etape
+            }
+        )
 
 
 @shared_task(bind=True, name='api.tasks.analyser_parcelle')

@@ -248,3 +248,13 @@ if __name__ == '__main__':
         print("⚠️  CONCLUSION: Résultats inattendus. Vérifier les logs ci-dessus.")
     print(f"{'='*60}\n")
 
+
+
+
+
+
+
+
+
+
+

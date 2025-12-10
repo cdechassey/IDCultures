@@ -42,3 +42,13 @@ for analyse in analyses_2025[:10]:  # Limiter à 10 pour l'affichage
     parcelle_info = f"{analyse.parcelle.code_parcelle} ({analyse.parcelle.annee})" if analyse.parcelle else "Sans parcelle"
     print(f"  - ID: {analyse.id}, Parcelle: {parcelle_info}, Culture: {analyse.libelle_culture}")
 
+
+
+
+
+
+
+
+
+
+

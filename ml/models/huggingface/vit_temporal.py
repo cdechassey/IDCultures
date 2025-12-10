@@ -158,3 +158,13 @@ def create_temporal_vit_from_hub(
         # Créer un nouveau modèle avec ViT pré-entraîné
         return TemporalViT(num_classes=num_classes, use_pretrained=True)
 
+
+
+
+
+
+
+
+
+
+

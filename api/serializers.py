@@ -4,10 +4,50 @@ from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel
 
 
 def _geometry_to_dict(geometry):
-    """Convertit une géométrie GEOS en dictionnaire Python sérialisable"""
+    """Convertit une géométrie GEOS en dictionnaire Python sérialisable (GeoJSON standard [lon, lat])"""
     if not geometry:
         return None
-    return json.loads(geometry.geojson)
+    
+    # Récupérer le GeoJSON (qui devrait déjà être au format standard [lon, lat])
+    geojson_dict = json.loads(geometry.geojson)
+    
+    # Fonction récursive pour corriger les coordonnées si nécessaire
+    def fix_coordinates(coords):
+        if not isinstance(coords, list):
+            return coords
+        
+        # Si c'est un point [lon, lat] ou [lat, lon]
+        if len(coords) == 2 and isinstance(coords[0], (int, float)) and isinstance(coords[1], (int, float)):
+            first, second = coords[0], coords[1]
+            
+            # Détecter si les coordonnées sont inversées
+            # Latitude valide: -90 à 90
+            # Longitude valide: -180 à 180
+            
+            # Cas 1: La première valeur est dans la plage de latitude mais la deuxième dépasse 180
+            # C'est clairement inversé: [lat, lon] avec lon > 180
+            if abs(first) <= 90 and abs(second) > 180:
+                return [second, first]  # Inverser: [lat, lon] -> [lon, lat]
+            
+            # Cas 2: La première valeur dépasse 90 mais la deuxième est dans la plage de latitude
+            # C'est inversé: [lon, lat] mais lon > 90 (impossible pour une longitude valide)
+            if abs(first) > 90 and abs(second) <= 90:
+                return [second, first]  # Inverser: [lat, lon] -> [lon, lat]
+            
+            # Cas 3: Pour la France métropolitaine: lon ~ -5 à 10, lat ~ 41 à 51
+            # Si la première valeur est dans la plage de latitude française (40-52) 
+            # et la deuxième dans la plage de longitude française (-6 à 10), c'est inversé
+            if 40 <= first <= 52 and -6 <= second <= 10:
+                return [second, first]  # Inverser: [lat, lon] -> [lon, lat]
+        
+        # Récursif pour les tableaux imbriqués (Polygon, MultiPolygon, etc.)
+        return [fix_coordinates(item) if isinstance(item, list) else item for item in coords]
+    
+    # Corriger les coordonnées si nécessaire
+    if geojson_dict.get('coordinates'):
+        geojson_dict['coordinates'] = fix_coordinates(geojson_dict['coordinates'])
+    
+    return geojson_dict
 
 
 class TelepacParcelleSerializer(serializers.ModelSerializer):
@@ -85,26 +125,29 @@ class ZoneAnalyseSerializer(serializers.ModelSerializer):
 
     def get_analyses_parcelles(self, obj):
         # Éviter la récursion en utilisant un serializer simplifié
+        # Utiliser le queryset préchargé pour éviter N+1
         analyses = obj.analyses_parcelles.all()
         request = self.context.get('request')
         
+        # Préparer la base URL une seule fois
+        base_url = None
+        if request:
+            base_url = request.build_absolute_uri('/')
+        
         result = []
         for a in analyses:
-            # Récupérer les bandes pour cette analyse
+            # Utiliser les bandes préchargées
             bandes = a.bandes.all()
             bandes_data = []
             for b in bandes:
                 fichier_url = None
                 if b.fichier:
-                    if request:
-                        url = b.fichier.url
-                        if not url.startswith('/') and not url.startswith('http'):
-                            url = '/' + url
-                        fichier_url = request.build_absolute_uri(url)
+                    url = b.fichier.url
+                    if not url.startswith('/') and not url.startswith('http'):
+                        url = '/' + url
+                    if base_url:
+                        fichier_url = base_url.rstrip('/') + url
                     else:
-                        url = b.fichier.url
-                        if not url.startswith('/'):
-                            url = '/' + url
                         fichier_url = url
                 
                 bandes_data.append({
@@ -118,13 +161,18 @@ class ZoneAnalyseSerializer(serializers.ModelSerializer):
                     'created_at': b.created_at.isoformat() if b.created_at else None
                 })
             
+            # Accéder à parcelle une seule fois (déjà préchargé avec select_related)
+            # Ne pas inclure la géométrie pour éviter les performances lentes
+            parcelle = a.parcelle
             result.append({
                 'id': a.id,
                 'parcelle': {
-                    'id': a.parcelle.id if a.parcelle else None,
-                    'code_parcelle': a.parcelle.code_parcelle if a.parcelle else None,
-                    'libelle_culture': a.parcelle.libelle_culture if a.parcelle else None,
-                } if a.parcelle else None,
+                    'id': parcelle.id if parcelle else None,
+                    'code_parcelle': parcelle.code_parcelle if parcelle else None,
+                    'libelle_culture': parcelle.libelle_culture if parcelle else None,
+                    'code_culture': parcelle.code_culture if parcelle else None,
+                    # geometry omise pour performance - récupérée séparément si nécessaire
+                } if parcelle else None,
                 'annee': a.annee,
                 'libelle_culture': a.libelle_culture,
                 'code_culture': a.code_culture,
@@ -161,6 +209,25 @@ class BandeSentinelSerializer(serializers.ModelSerializer):
                 url = '/' + url
             return url
         return None
+
+
+class BandeSentinelMinimalSerializer(serializers.ModelSerializer):
+    """Serializer minimal pour les tuiles XYZ - retourne seulement id et metadata.bbox"""
+    class Meta:
+        model = BandeSentinel
+        fields = ['id', 'nom_bande', 'date_debut', 'date_fin', 'metadata']
+
+
+class ZoneAnalyseSimpleSerializer(serializers.ModelSerializer):
+    """Serializer simplifié pour les zones (sans analyses_parcelles)"""
+    geometry = serializers.SerializerMethodField()
+    
+    class Meta:
+        model = ZoneAnalyse
+        fields = ['id', 'nom', 'geometry', 'created_at', 'updated_at']
+    
+    def get_geometry(self, obj):
+        return _geometry_to_dict(obj.geometry)
 
 
 class ZoneAnalyseCreateSerializer(serializers.ModelSerializer):

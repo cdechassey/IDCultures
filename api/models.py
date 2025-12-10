@@ -33,6 +33,9 @@ class ZoneAnalyse(models.Model):
     geometry = models.PolygonField(srid=4326)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # Stockage de la progression des analyses par année
+    # Format: {annee: {'etape': 'nom_etape', 'parcelles_traitees': [id1, id2, ...], 'parcelles_total': N}}
+    analyse_progress = models.JSONField(default=dict, blank=True, help_text="Progression des analyses par année")
 
     class Meta:
         db_table = 'zones_analyse'
@@ -88,7 +91,9 @@ class BandeSentinel(models.Model):
         return f"Bande {self.nom_bande} - Analyse {self.analyse.id} - {self.date_debut} à {self.date_fin} ({self.resolution}m)"
 
 
-# Nettoyage des fichiers sur disque quand une bande est supprimée
+# --- Nettoyage et prévention des contraintes FK ---
+
+# Supprimer les fichiers associés quand une bande est supprimée
 @receiver(post_delete, sender=BandeSentinel)
 def supprimer_fichier_bande(sender, instance, **kwargs):
     """
@@ -97,6 +102,105 @@ def supprimer_fichier_bande(sender, instance, **kwargs):
     """
     if instance.fichier:
         instance.fichier.delete(save=False)
+
+
+@receiver(post_delete, sender=AnalyseCulture)
+def supprimer_bandes_et_dossiers_analyse(sender, instance, **kwargs):
+    """
+    Supprime les bandes associées et le dossier de bandes d'une analyse supprimée.
+    - Supprime explicitement les bandes pour éviter toute contrainte FK résiduelle
+    - Supprime le dossier {code_parcelle}_{annee} dans bandes_sentinel/
+    """
+    import os
+    import shutil
+    from django.conf import settings
+    
+    # 1. Supprimer les bandes associées (sécurité supplémentaire pour contraintes FK)
+    try:
+        instance.bandes.all().delete()
+    except Exception:
+        # Ne pas bloquer la suppression en cas d'erreur
+        pass
+    
+    # 2. Supprimer le dossier de bandes associé
+    try:
+        if instance.parcelle and instance.parcelle.code_parcelle:
+            code_parcelle = instance.parcelle.code_parcelle
+            annee = instance.annee
+            dossier_analyse = os.path.join(
+                settings.MEDIA_ROOT, 
+                'bandes_sentinel', 
+                f"{code_parcelle}_{annee}"
+            )
+            
+            if os.path.exists(dossier_analyse) and os.path.isdir(dossier_analyse):
+                try:
+                    shutil.rmtree(dossier_analyse)
+                    print(f"✅ Dossier analyse supprimé: {dossier_analyse}")
+                except Exception as e:
+                    print(f"⚠️ Erreur lors de la suppression du dossier {dossier_analyse}: {e}")
+    except Exception as e:
+        print(f"⚠️ Erreur lors de la suppression du dossier de l'analyse {instance.id}: {e}")
+
+
+@receiver(post_delete, sender=TelepacParcelle)
+def supprimer_dossiers_parcelle(sender, instance, **kwargs):
+    """
+    Supprime tous les dossiers de bandes associés à une parcelle supprimée.
+    Format des dossiers: {code_parcelle}_{annee}
+    """
+    import os
+    import shutil
+    from django.conf import settings
+    
+    try:
+        code_parcelle = instance.code_parcelle
+        bandes_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel')
+        
+        if not os.path.exists(bandes_dir):
+            return
+        
+        # Chercher tous les dossiers qui commencent par {code_parcelle}_
+        for item in os.listdir(bandes_dir):
+            item_path = os.path.join(bandes_dir, item)
+            if os.path.isdir(item_path) and item.startswith(f"{code_parcelle}_"):
+                try:
+                    shutil.rmtree(item_path)
+                    print(f"✅ Dossier parcelle supprimé: {item_path}")
+                except Exception as e:
+                    print(f"⚠️ Erreur lors de la suppression du dossier {item_path}: {e}")
+    except Exception as e:
+        print(f"⚠️ Erreur lors de la suppression des dossiers de la parcelle {instance.code_parcelle}: {e}")
+
+
+@receiver(post_delete, sender=ZoneAnalyse)
+def supprimer_dossiers_zone(sender, instance, **kwargs):
+    """
+    Supprime les dossiers temporaires associés à une zone supprimée.
+    Format des dossiers temporaires: zone_{zone.id}_{annee}_temp
+    """
+    import os
+    import shutil
+    from django.conf import settings
+    
+    try:
+        zone_id = instance.id
+        bandes_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel')
+        
+        if not os.path.exists(bandes_dir):
+            return
+        
+        # Chercher tous les dossiers temporaires qui commencent par zone_{zone_id}_
+        for item in os.listdir(bandes_dir):
+            item_path = os.path.join(bandes_dir, item)
+            if os.path.isdir(item_path) and item.startswith(f"zone_{zone_id}_") and item.endswith("_temp"):
+                try:
+                    shutil.rmtree(item_path)
+                    print(f"✅ Dossier temporaire zone supprimé: {item_path}")
+                except Exception as e:
+                    print(f"⚠️ Erreur lors de la suppression du dossier temporaire {item_path}: {e}")
+    except Exception as e:
+        print(f"⚠️ Erreur lors de la suppression des dossiers de la zone {instance.id}: {e}")
 
 
 def current_year():

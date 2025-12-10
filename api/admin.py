@@ -44,6 +44,7 @@ class TelepacParcelleAdmin(admin.GISModelAdmin):
         'code_culture'
     ]
     readonly_fields = ['created_at', 'updated_at', 'surface_ha_display']
+    list_per_page = 100  # Limiter le nombre d'éléments par page pour éviter TooManyFieldsSent
     fieldsets = (
         ('Informations de base', {
             'fields': ('code_parcelle', 'annee')
