@@ -1,0 +1,1399 @@
+{
+  "codes_cultures": {
+    "BTH": {
+      "libelle": "Blé tendre d'hiver",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "BTP": {
+      "libelle": "Blé tendre de printemps",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 9
+      }
+    },
+    "BDH": {
+      "libelle": "Blé dur d'hiver",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "BDP": {
+      "libelle": "Blé dur de printemps",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 9
+      }
+    },
+    "BLE": {
+      "libelle": "Blé",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "ORH": {
+      "libelle": "Orge d'hiver",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "ORP": {
+      "libelle": "Orge de printemps",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "ORGE": {
+      "libelle": "Orge",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "MIS": {
+      "libelle": "Maïs",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "MAIS": {
+      "libelle": "Maïs",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "COLZ": {
+      "libelle": "Colza",
+      "dates": {
+        "semis_debut_mois": 8,
+        "semis_fin_mois": 9,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "TOUR": {
+      "libelle": "Tournesol",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "BTN": {
+      "libelle": "Betterave sucrière",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 11
+      }
+    },
+    "BTR": {
+      "libelle": "Betterave fourragère",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 11
+      }
+    },
+    "BTE": {
+      "libelle": "Betterave",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 11
+      }
+    },
+    "POIS": {
+      "libelle": "Pois",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "PEH": {
+      "libelle": "Pois protéagineux d'hiver",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "PEP": {
+      "libelle": "Pois protéagineux de printemps",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "SOJA": {
+      "libelle": "Soja",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "FEV": {
+      "libelle": "Fève / Féverole",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "FEVE": {
+      "libelle": "Féverole",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "LENT": {
+      "libelle": "Lentille",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "PHS": {
+      "libelle": "Pois chiches",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "AVH": {
+      "libelle": "Avoine d'hiver",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "AVP": {
+      "libelle": "Avoine de printemps",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "AVO": {
+      "libelle": "Avoine",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "SEH": {
+      "libelle": "Seigle d'hiver",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "SEP": {
+      "libelle": "Seigle de printemps",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "SEIG": {
+      "libelle": "Seigle",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "TRH": {
+      "libelle": "Triticale d'hiver",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "TRP": {
+      "libelle": "Triticale de printemps",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "TRIT": {
+      "libelle": "Triticale",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "CZH": {
+      "libelle": "Céréales à paille d'hiver",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "CZP": {
+      "libelle": "Céréales à paille de printemps",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "CZE": {
+      "libelle": "Céréales à paille",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "OIG": {
+      "libelle": "Oignons",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "LIP": {
+      "libelle": "Lin textile",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "LIO": {
+      "libelle": "Lin oléagineux",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "CHV": {
+      "libelle": "Chanvre",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "PPH": {
+      "libelle": "Prairie permanente (haut intérêt)",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "PPR": {
+      "libelle": "Prairie permanente",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "PTC": {
+      "libelle": "Prairie temporaire",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "PRA": {
+      "libelle": "Prairie",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "DVN": {
+      "libelle": "Diverses variétés non destinées à la récolte",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "DFV": {
+      "libelle": "Diverses fourrages",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "DSG": {
+      "libelle": "Diverses semences de graminées",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "JAC": {
+      "libelle": "Jachère",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 1,
+        "recolte_fin_mois": 12
+      }
+    },
+    "POM": {
+      "libelle": "Pomme de terre",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    },
+    "POMF": {
+      "libelle": "Pomme de terre féculière",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 10
+      }
+    },
+    "POMD": {
+      "libelle": "Pomme de terre de consommation",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    },
+    "LUZ": {
+      "libelle": "Luzerne",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "TRE": {
+      "libelle": "Trèfle",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "TREF": {
+      "libelle": "Trèfle violet",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "TRB": {
+      "libelle": "Trèfle blanc",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "RAY": {
+      "libelle": "Ray-grass",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "RAYA": {
+      "libelle": "Ray-grass d'Italie",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "RAYE": {
+      "libelle": "Ray-grass anglais",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "FLE": {
+      "libelle": "Fléole",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "DAC": {
+      "libelle": "Dactyle",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "FES": {
+      "libelle": "Fétuque",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "FESA": {
+      "libelle": "Fétuque élevée",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "FESR": {
+      "libelle": "Fétuque des prés",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "SOR": {
+      "libelle": "Sorgho",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "SORG": {
+      "libelle": "Sorgho",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "SORF": {
+      "libelle": "Sorgho fourrager",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "SORGG": {
+      "libelle": "Sorgho grain",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "CAR": {
+      "libelle": "Carotte",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 6,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 11
+      }
+    },
+    "CHX": {
+      "libelle": "Choux",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 6,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 11
+      }
+    },
+    "SAL": {
+      "libelle": "Salade",
+      "dates": {
+        "semis_debut_mois": 2,
+        "semis_fin_mois": 8,
+        "recolte_debut_mois": 4,
+        "recolte_fin_mois": 11
+      }
+    },
+    "TOM": {
+      "libelle": "Tomate",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 10
+      }
+    },
+    "HAR": {
+      "libelle": "Haricot",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 7,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    },
+    "POI": {
+      "libelle": "Pois de conserve",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 8
+      }
+    },
+    "EPI": {
+      "libelle": "Épinard",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 9,
+        "recolte_debut_mois": 4,
+        "recolte_fin_mois": 11
+      }
+    },
+    "CEL": {
+      "libelle": "Céleri",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 11
+      }
+    },
+    "END": {
+      "libelle": "Endive",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 6,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 11
+      }
+    },
+    "ART": {
+      "libelle": "Artichaut",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 11
+      }
+    },
+    "ASPER": {
+      "libelle": "Asperge",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 4,
+        "recolte_fin_mois": 6
+      }
+    },
+    "AIL": {
+      "libelle": "Ail",
+      "dates": {
+        "semis_debut_mois": 10,
+        "semis_fin_mois": 11,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 7
+      }
+    },
+    "ECH": {
+      "libelle": "Échalote",
+      "dates": {
+        "semis_debut_mois": 2,
+        "semis_fin_mois": 3,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "POIR": {
+      "libelle": "Poireau",
+      "dates": {
+        "semis_debut_mois": 2,
+        "semis_fin_mois": 6,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 4
+      }
+    },
+    "CHF": {
+      "libelle": "Chou-fleur",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 7,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 11
+      }
+    },
+    "CHB": {
+      "libelle": "Chou de Bruxelles",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 3
+      }
+    },
+    "NAV": {
+      "libelle": "Navet",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 8,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 11
+      }
+    },
+    "RAD": {
+      "libelle": "Radis",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 9,
+        "recolte_debut_mois": 4,
+        "recolte_fin_mois": 10
+      }
+    },
+    "FEN": {
+      "libelle": "Fenouil",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 7,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    },
+    "CER": {
+      "libelle": "Céleri-rave",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 11
+      }
+    },
+    "PAT": {
+      "libelle": "Panais",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 11
+      }
+    },
+    "RUT": {
+      "libelle": "Rutabaga",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 6,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 11
+      }
+    },
+    "SCA": {
+      "libelle": "Scarole",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 7,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 11
+      }
+    },
+    "FRIS": {
+      "libelle": "Frisée",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 7,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 11
+      }
+    },
+    "MACH": {
+      "libelle": "Mâche",
+      "dates": {
+        "semis_debut_mois": 7,
+        "semis_fin_mois": 9,
+        "recolte_debut_mois": 10,
+        "recolte_fin_mois": 3
+      }
+    },
+    "ROC": {
+      "libelle": "Roquette",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 8,
+        "recolte_debut_mois": 4,
+        "recolte_fin_mois": 10
+      }
+    },
+    "COUR": {
+      "libelle": "Courgette",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 6,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 10
+      }
+    },
+    "COURG": {
+      "libelle": "Courge",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 11
+      }
+    },
+    "CON": {
+      "libelle": "Concombre",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 6,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 10
+      }
+    },
+    "MEL": {
+      "libelle": "Melon",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "PAST": {
+      "libelle": "Pastèque",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "AUB": {
+      "libelle": "Aubergine",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 10
+      }
+    },
+    "POIV": {
+      "libelle": "Poivron",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    },
+    "PIM": {
+      "libelle": "Piment",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    },
+    "FRA": {
+      "libelle": "Fraisier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 4,
+        "recolte_fin_mois": 10
+      }
+    },
+    "FRAI": {
+      "libelle": "Fraise",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 4,
+        "recolte_fin_mois": 10
+      }
+    },
+    "FRAH": {
+      "libelle": "Framboisier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 9
+      }
+    },
+    "CAS": {
+      "libelle": "Cassis",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "GRO": {
+      "libelle": "Groseillier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 8
+      }
+    },
+    "MUR": {
+      "libelle": "Mûrier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "VIG": {
+      "libelle": "Vigne",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 10
+      }
+    },
+    "VIGT": {
+      "libelle": "Vigne de table",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 10
+      }
+    },
+    "VIGV": {
+      "libelle": "Vigne à vin",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 10
+      }
+    },
+    "ARB": {
+      "libelle": "Arboriculture fruitière",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 11
+      }
+    },
+    "POMM": {
+      "libelle": "Pommier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 11
+      }
+    },
+    "POIRI": {
+      "libelle": "Poirier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    },
+    "CERI": {
+      "libelle": "Cerisier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 7
+      }
+    },
+    "PRUN": {
+      "libelle": "Prunier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 9
+      }
+    },
+    "PECH": {
+      "libelle": "Pêcher",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 9
+      }
+    },
+    "ABR": {
+      "libelle": "Abricotier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 8
+      }
+    },
+    "NOY": {
+      "libelle": "Noyer",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "NOIS": {
+      "libelle": "Noisetier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 10
+      }
+    },
+    "AMAN": {
+      "libelle": "Amandier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 9
+      }
+    },
+    "CHAT": {
+      "libelle": "Châtaignier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 11
+      }
+    },
+    "OLI": {
+      "libelle": "Olivier",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 10,
+        "recolte_fin_mois": 12
+      }
+    },
+    "RIC": {
+      "libelle": "Ricin",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 11
+      }
+    },
+    "CAM": {
+      "libelle": "Camelina",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "MOUT": {
+      "libelle": "Moutarde",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "CARTH": {
+      "libelle": "Carthame",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "SESA": {
+      "libelle": "Sésame",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "NIG": {
+      "libelle": "Nigelle",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 4,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 8
+      }
+    },
+    "PIV": {
+      "libelle": "Pivoine",
+      "dates": {
+        "semis_debut_mois": 9,
+        "semis_fin_mois": 10,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 6
+      }
+    },
+    "SAF": {
+      "libelle": "Safran",
+      "dates": {
+        "semis_debut_mois": 7,
+        "semis_fin_mois": 8,
+        "recolte_debut_mois": 10,
+        "recolte_fin_mois": 11
+      }
+    },
+    "LAV": {
+      "libelle": "Lavande",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 8
+      }
+    },
+    "LAVI": {
+      "libelle": "Lavandin",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 8
+      }
+    },
+    "THY": {
+      "libelle": "Thym",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "ROM": {
+      "libelle": "Romarin",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 4,
+        "recolte_fin_mois": 10
+      }
+    },
+    "SAU": {
+      "libelle": "Sauge",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "MENT": {
+      "libelle": "Menthe",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "BAS": {
+      "libelle": "Basilic",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 7,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 10
+      }
+    },
+    "COR": {
+      "libelle": "Coriandre",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 7,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 9
+      }
+    },
+    "ANET": {
+      "libelle": "Aneth",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 7,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 9
+      }
+    },
+    "PERS": {
+      "libelle": "Persil",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 7,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 11
+      }
+    },
+    "CIB": {
+      "libelle": "Ciboulette",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 4,
+        "recolte_fin_mois": 11
+      }
+    },
+    "EST": {
+      "libelle": "Estragon",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 5,
+        "recolte_fin_mois": 10
+      }
+    },
+    "ORI": {
+      "libelle": "Origan",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 9
+      }
+    },
+    "MARJ": {
+      "libelle": "Marjolaine",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 6,
+        "recolte_fin_mois": 9
+      }
+    },
+    "SAR": {
+      "libelle": "Sarrasin",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 6,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 9
+      }
+    },
+    "QUIN": {
+      "libelle": "Quinoa",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "AMAR": {
+      "libelle": "Amarante",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "MILL": {
+      "libelle": "Millet",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 9
+      }
+    },
+    "TEFF": {
+      "libelle": "Teff",
+      "dates": {
+        "semis_debut_mois": 4,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 8,
+        "recolte_fin_mois": 9
+      }
+    },
+    "FON": {
+      "libelle": "Fonio",
+      "dates": {
+        "semis_debut_mois": 5,
+        "semis_fin_mois": 6,
+        "recolte_debut_mois": 9,
+        "recolte_fin_mois": 10
+      }
+    },
+    "BOIS": {
+      "libelle": "Bois / Haies",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 1,
+        "recolte_fin_mois": 12
+      }
+    },
+    "TAI": {
+      "libelle": "Taillis",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 1,
+        "recolte_fin_mois": 12
+      }
+    },
+    "HAIE": {
+      "libelle": "Haie",
+      "dates": {
+        "semis_debut_mois": 1,
+        "semis_fin_mois": 12,
+        "recolte_debut_mois": 1,
+        "recolte_fin_mois": 12
+      }
+    },
+    "AUT": {
+      "libelle": "Autres cultures",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    },
+    "DIV": {
+      "libelle": "Divers",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    },
+    "INC": {
+      "libelle": "Inconnu",
+      "dates": {
+        "semis_debut_mois": 3,
+        "semis_fin_mois": 5,
+        "recolte_debut_mois": 7,
+        "recolte_fin_mois": 10
+      }
+    }
+  }
+}

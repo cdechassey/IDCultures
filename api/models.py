@@ -3,6 +3,7 @@ from django.contrib.gis.geos import Polygon
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
+from django.core.files import File
 
 
 class TelepacParcelle(models.Model):
@@ -66,6 +67,40 @@ class AnalyseCulture(models.Model):
         return f"Analyse {parcelle_info} - {self.annee} - {self.libelle_culture or 'Non identifié'}"
 
 
+class TuileZone(models.Model):
+    """
+    Tuile complète Sentinel Hub téléchargée pour une zone, une date et une bande.
+    Optimisation pour éviter la duplication de données entre parcelles.
+    Les parcelles sont découpées à la demande depuis ces tuiles complètes.
+    """
+    zone = models.ForeignKey(ZoneAnalyse, on_delete=models.CASCADE, related_name='tuiles')
+    annee = models.IntegerField(help_text="Année de la tuile")
+    date_debut = models.DateField(help_text="Date de début de la période d'acquisition")
+    date_fin = models.DateField(help_text="Date de fin de la période d'acquisition")
+    
+    # Nom de la bande (B02, B03, B04, etc.) ou 'CLP', 'SCL'
+    nom_bande = models.CharField(max_length=10, help_text="Nom de la bande (B02, B03, B04, etc.)")
+    resolution = models.IntegerField(default=10, help_text="Résolution en mètres")
+    
+    fichier = models.FileField(upload_to='tuiles_zone/', null=True, blank=True)
+    metadata = models.JSONField(default=dict, blank=True, help_text="Métadonnées de la tuile (bbox, dimensions, etc.)")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'tuiles_zone'
+        # Une seule tuile par zone/date/bande/résolution
+        unique_together = [['zone', 'annee', 'date_debut', 'date_fin', 'nom_bande', 'resolution']]
+        indexes = [
+            models.Index(fields=['zone', 'annee', 'date_debut']),
+            models.Index(fields=['zone', 'nom_bande', 'resolution']),
+        ]
+        ordering = ['-date_debut', 'nom_bande']
+
+    def __str__(self):
+        return f"Tuile {self.nom_bande} - Zone {self.zone.id} - {self.date_debut} ({self.resolution}m)"
+
+
 class BandeSentinel(models.Model):
     """Bande spectrale Sentinel Hub téléchargée pour une analyse"""
     analyse = models.ForeignKey(AnalyseCulture, on_delete=models.CASCADE, related_name='bandes')
@@ -80,6 +115,11 @@ class BandeSentinel(models.Model):
     fichier = models.FileField(upload_to='bandes_sentinel/', null=True, blank=True)
     metadata = models.JSONField(default=dict, blank=True, help_text="Métadonnées de la bande (bbox, dimensions, etc.)")
     created_at = models.DateTimeField(auto_now_add=True)
+    
+    # Référence optionnelle vers la tuile complète si cette bande en provient
+    tuile_zone = models.ForeignKey('TuileZone', on_delete=models.SET_NULL, null=True, blank=True, 
+                                    related_name='bandes_parcelles', 
+                                    help_text="Tuile complète depuis laquelle cette bande a été découpée")
 
     class Meta:
         db_table = 'bandes_sentinel'
@@ -92,6 +132,16 @@ class BandeSentinel(models.Model):
 
 
 # --- Nettoyage et prévention des contraintes FK ---
+
+# Supprimer les fichiers associés quand une tuile zone est supprimée
+@receiver(post_delete, sender=TuileZone)
+def supprimer_fichier_tuile_zone(sender, instance, **kwargs):
+    """
+    Supprime le fichier associé dans le stockage lorsque l'enregistrement est supprimé.
+    """
+    if instance.fichier:
+        instance.fichier.delete(save=False)
+
 
 # Supprimer les fichiers associés quand une bande est supprimée
 @receiver(post_delete, sender=BandeSentinel)
@@ -229,4 +279,46 @@ class ApplicationSettings(models.Model):
         """Ensure a single row is always available."""
         obj, _ = cls.objects.get_or_create(pk=1, defaults={"reference_year": current_year()})
         return obj
+
+
+class Campagne(models.Model):
+    """Campagne agricole définie par un type de culture avec ses dates de semis et récolte"""
+    
+    code_culture = models.CharField(
+        max_length=10, 
+        unique=True,
+        help_text="Code de la culture (ex: BTH, MIS, COLZ)"
+    )
+    libelle_culture = models.CharField(
+        max_length=200,
+        help_text="Libellé de la culture pour référence"
+    )
+    
+    # Dates de semis
+    date_semis_debut = models.DateField(
+        help_text="Date approximative de début de semis"
+    )
+    date_semis_fin = models.DateField(
+        help_text="Date approximative de fin de semis"
+    )
+    
+    # Dates de récolte
+    date_recolte_debut = models.DateField(
+        help_text="Date approximative de début de récolte"
+    )
+    date_recolte_fin = models.DateField(
+        help_text="Date approximative de fin de récolte"
+    )
+    
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'campagnes'
+        verbose_name = "Campagne"
+        verbose_name_plural = "Campagnes"
+        ordering = ['code_culture']
+
+    def __str__(self):
+        return f"{self.libelle_culture} ({self.code_culture})"
 

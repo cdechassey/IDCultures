@@ -50,8 +50,43 @@ def _parse_mapping(csv_url: str) -> Dict[str, str]:
     return mapping
 
 
+def _charger_mapping_local() -> Dict[str, str]:
+    """
+    Charge le mapping depuis le fichier JSON local en fallback.
+    
+    Returns:
+        Dict code -> libellé ou dict vide
+    """
+    import json
+    import os
+    
+    try:
+        # Chemin vers le fichier JSON dans api/data/
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        json_path = os.path.join(base_dir, 'api', 'data', 'codes_cultures_dates.json')
+        
+        if os.path.exists(json_path):
+            with open(json_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                codes_data = data.get('codes_cultures', {})
+                # Extraire le mapping code -> libellé
+                mapping = {}
+                for code, info in codes_data.items():
+                    if isinstance(info, dict) and 'libelle' in info:
+                        mapping[code] = info['libelle']
+                return mapping
+    except Exception as e:
+        print(f"⚠️  Erreur lors du chargement du mapping local: {e}")
+    
+    return {}
+
+
 def get_codes_cultures_mapping(force_refresh: bool = False) -> Dict[str, str]:
-    """Return mapping code -> libellé (cached)."""
+    """
+    Return mapping code -> libellé (cached).
+    
+    Essaie d'abord depuis data.gouv.fr, puis utilise le fichier local en fallback.
+    """
     now = time.time()
     if not force_refresh:
         cached = _cache.get("codes")
@@ -60,10 +95,30 @@ def get_codes_cultures_mapping(force_refresh: bool = False) -> Dict[str, str]:
             if now - ts < CACHE_TTL_SECONDS:
                 return mapping
 
-    csv_url = _fetch_csv_url()
-    mapping = _parse_mapping(csv_url)
-    _cache["codes"] = (now, mapping)
-    return mapping
+    # Essayer de récupérer depuis data.gouv.fr
+    try:
+        csv_url = _fetch_csv_url()
+        mapping = _parse_mapping(csv_url)
+        _cache["codes"] = (now, mapping)
+        return mapping
+    except Exception as e:
+        print(f"⚠️  Impossible de récupérer le mapping depuis data.gouv.fr: {e}")
+        print("📦 Utilisation du mapping local en fallback...")
+        
+        # Fallback: utiliser le fichier local
+        mapping_local = _charger_mapping_local()
+        if mapping_local:
+            _cache["codes"] = (now, mapping_local)
+            return mapping_local
+        
+        # Si même le fichier local échoue, retourner un dict vide
+        print("❌ Aucun mapping disponible (ni API, ni fichier local)")
+        return {}
+
+
+
+
+
 
 
 

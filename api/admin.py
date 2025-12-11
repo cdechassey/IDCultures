@@ -5,7 +5,7 @@ from django.utils.safestring import mark_safe
 from django.contrib import messages
 from django.contrib.admin.utils import quote
 
-from .models import ApplicationSettings, TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel
+from .models import ApplicationSettings, TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel, Campagne
 from .services import CultureIdentificationService
 from .utils import get_years_window
 
@@ -386,4 +386,52 @@ class BandeSentinelAdmin(admin.ModelAdmin):
         html += "</pre>"
         return mark_safe(html)
     metadata_display.short_description = "Métadonnées (aperçu)"
+
+
+@admin.register(Campagne)
+class CampagneAdmin(admin.ModelAdmin):
+    """Admin pour les campagnes agricoles"""
+    list_display = [
+        'code_culture',
+        'libelle_culture',
+        'periode_semis',
+        'periode_recolte',
+        'created_at',
+        'updated_at'
+    ]
+    list_filter = [
+        'created_at',
+        'updated_at'
+    ]
+    search_fields = [
+        'code_culture',
+        'libelle_culture'
+    ]
+    readonly_fields = ['created_at', 'updated_at']
+    fieldsets = (
+        ('Culture', {
+            'fields': ('code_culture', 'libelle_culture')
+        }),
+        ('Période de semis', {
+            'fields': ('date_semis_debut', 'date_semis_fin')
+        }),
+        ('Période de récolte', {
+            'fields': ('date_recolte_debut', 'date_recolte_fin')
+        }),
+        ('Métadonnées', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+    ordering = ['code_culture']
+    
+    def periode_semis(self, obj):
+        """Affiche la période de semis"""
+        return f"{obj.date_semis_debut.strftime('%d/%m')} - {obj.date_semis_fin.strftime('%d/%m')}"
+    periode_semis.short_description = "Période de semis"
+    
+    def periode_recolte(self, obj):
+        """Affiche la période de récolte"""
+        return f"{obj.date_recolte_debut.strftime('%d/%m')} - {obj.date_recolte_fin.strftime('%d/%m')}"
+    periode_recolte.short_description = "Période de récolte"
 

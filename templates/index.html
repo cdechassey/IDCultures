@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Identification de Cultures - IDCultures</title>
-    <link href="https://api.mapbox.com/mapbox-gl-js/v2.16.1/mapbox-gl.css" rel="stylesheet" />
-    <link href="https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-draw/v1.6.2/mapbox-gl-draw.css" rel="stylesheet" />
+    {% load static %}
+    <link href="{% static 'mapbox/mapbox-gl.css' %}" rel="stylesheet" />
+    <link href="{% static 'mapbox/mapbox-gl-draw.css' %}" rel="stylesheet" />
     <style>
         * {
             margin: 0;
@@ -54,7 +55,8 @@
         #map {
             width: 100%;
             flex: 1;
-            min-height: 0;
+            min-height: 400px;
+            height: 100%;
         }
         
         .info-panel {
@@ -69,92 +71,112 @@
         }
         
         .timeline-container {
-            background: white;
-            border-top: 2px solid #dee2e6;
-            padding: 1rem;
-            box-shadow: 0 -2px 8px rgba(0,0,0,0.1);
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(4px);
+            border-top: 1px solid rgba(222, 226, 230, 0.6);
+            padding: 0.25rem 0.5rem;
+            box-shadow: 0 -1px 4px rgba(0,0,0,0.08);
             z-index: 1000;
+            max-height: 60px;
+            overflow: hidden;
         }
         
         .timeline-header {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 0.75rem;
+            margin-bottom: 0.2rem;
         }
         
         .timeline-title {
-            font-size: 1rem;
-            font-weight: 600;
-            color: #2c3e50;
-        }
-        
-        .timeline-years {
-            display: flex;
-            gap: 0.5rem;
-            overflow-x: auto;
-            padding: 0.5rem 0;
-        }
-        
-        .timeline-year {
-            min-width: 80px;
-            padding: 0.75rem 1rem;
-            background: #f8f9fa;
-            border: 2px solid #dee2e6;
-            border-radius: 8px;
-            cursor: pointer;
-            text-align: center;
-            transition: all 0.3s;
+            font-size: 0.7rem;
             font-weight: 500;
             color: #6c757d;
         }
         
+        .timeline-years {
+            display: flex;
+            gap: 0.25rem;
+            overflow-x: auto;
+            padding: 0;
+            scrollbar-width: thin;
+        }
+        
+        .timeline-years::-webkit-scrollbar {
+            height: 3px;
+        }
+        
+        .timeline-years::-webkit-scrollbar-thumb {
+            background: rgba(0,0,0,0.2);
+            border-radius: 2px;
+        }
+        
+        .timeline-year {
+            min-width: 50px;
+            padding: 0.2rem 0.4rem;
+            background: rgba(248, 249, 250, 0.8);
+            border: 1px solid rgba(222, 226, 230, 0.5);
+            border-radius: 4px;
+            cursor: pointer;
+            text-align: center;
+            transition: all 0.2s;
+            font-weight: 400;
+            color: #6c757d;
+            flex-shrink: 0;
+        }
+        
         .timeline-year:hover {
-            background: #e9ecef;
-            border-color: #3498db;
+            background: rgba(233, 236, 239, 0.9);
+            border-color: rgba(52, 152, 219, 0.6);
         }
         
         .timeline-year.active {
-            background: #3498db;
-            border-color: #2980b9;
+            background: rgba(52, 152, 219, 0.85);
+            border-color: rgba(41, 128, 185, 0.8);
             color: white;
-            transform: scale(1.05);
-            box-shadow: 0 4px 8px rgba(52, 152, 219, 0.3);
+            transform: scale(1.02);
+            box-shadow: 0 1px 3px rgba(52, 152, 219, 0.3);
         }
         
         .timeline-year-label {
-            font-size: 0.85rem;
-            margin-bottom: 0.25rem;
+            font-size: 0.65rem;
+            margin-bottom: 0.1rem;
+            line-height: 1;
         }
         
         .timeline-year-count {
-            font-size: 0.75rem;
-            opacity: 0.8;
+            font-size: 0.55rem;
+            opacity: 0.75;
+            line-height: 1;
         }
         
         .timeline-controls {
             display: flex;
-            gap: 0.5rem;
+            gap: 0.25rem;
             align-items: center;
         }
         
         .timeline-btn {
-            padding: 0.5rem 1rem;
-            background: #3498db;
+            padding: 0.2rem 0.5rem;
+            background: rgba(52, 152, 219, 0.8);
             color: white;
             border: none;
-            border-radius: 4px;
+            border-radius: 3px;
             cursor: pointer;
-            font-size: 0.85rem;
+            font-size: 0.65rem;
             transition: background 0.2s;
         }
         
         .timeline-btn:hover {
-            background: #2980b9;
+            background: rgba(41, 128, 185, 0.9);
         }
         
         .timeline-btn:disabled {
-            background: #95a5a6;
+            background: rgba(149, 165, 166, 0.6);
             cursor: not-allowed;
         }
         
@@ -186,9 +208,17 @@
             display: none;
             width: 100%;
             height: calc(100vh - 160px);
+            flex-direction: column;
         }
         .tab-content.active {
             display: flex;
+        }
+        
+        .tab-content .container {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
         }
         
         .legend-container {
@@ -389,13 +419,50 @@
         
         .zones-table .zone-actions {
             white-space: nowrap;
-            width: 1%;
+            width: auto;
+            min-width: 280px;
         }
         
         .zones-table .zone-actions button {
-            padding: 0.2rem 0.4rem;
-            font-size: 0.7rem;
-            margin: 0 0.15rem;
+            padding: 0;
+            font-size: 0.65rem;
+            margin: 0 0.05rem;
+            width: 50px;
+            height: 20px;
+            min-width: 50px;
+            min-height: 20px;
+            line-height: 20px;
+            text-align: center;
+            vertical-align: middle;
+        }
+        
+        .zones-table .zone-expand-toggle {
+            cursor: pointer;
+            user-select: none;
+            font-weight: bold;
+            color: #3498db;
+            padding: 0 0.5rem;
+        }
+        
+        .zones-table .zone-details-row {
+            display: none;
+        }
+        
+        .zones-table .zone-details-row.expanded {
+            display: table-row;
+        }
+        
+        .zones-table .zone-details-cell {
+            padding: 0.5rem;
+            background: #f8f9fa;
+            border-top: 1px solid #dee2e6;
+        }
+        
+        .zones-table .zone-details-content {
+            background: white;
+            border-radius: 4px;
+            padding: 0.5rem;
+            margin-top: 0.5rem;
         }
         
         .zone-item {
@@ -714,9 +781,39 @@
         <h1>🌾 Identification de Cultures - IDCultures</h1>
     </header>
     
-    <div class="tabs">
-        <button class="tab-btn active" data-tab="parcelles">Parcelles</button>
-        <button class="tab-btn" data-tab="ml">ML & Tâches</button>
+    <div class="tabs-bar" style="display:flex; align-items:center; gap:0.5rem; padding:0.35rem 0.75rem 0.5rem; border-bottom:1px solid #e9ecef;">
+        <div class="tabs" style="display:flex; gap:0.35rem;">
+            <button class="tab-btn active" data-tab="parcelles">Parcelles</button>
+            <button class="tab-btn" data-tab="ml">ML & Tâches</button>
+        </div>
+        <div class="tab-controls" style="display:flex; align-items:center; gap:0.5rem; flex:1; justify-content:flex-start; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:0.25rem;">
+                <label for="bande-select" style="font-size:0.8rem; color:#2c3e50;">Bande:</label>
+                <select id="bande-select" style="width: 150px; padding: 0.35rem 0.4rem; border: 1px solid #ddd; border-radius: 4px; font-size:0.85rem;">
+                    <option value="B04">B04 - Red (Rouge)</option>
+                    <option value="B03">B03 - Green (Vert)</option>
+                    <option value="B02">B02 - Blue (Bleu)</option>
+                    <option value="B08">B08 - NIR (Proche infrarouge)</option>
+                    <option value="B11">B11 - SWIR (Infrarouge ondes courtes)</option>
+                    <option value="B12">B12 - SWIR (Infrarouge ondes courtes)</option>
+                    <option value="B05">B05 - Vegetation red edge</option>
+                    <option value="B06">B06 - Vegetation red edge</option>
+                    <option value="B07">B07 - Vegetation red edge</option>
+                    <option value="B08A">B08A - Vegetation red edge</option>
+                    <option value="B01">B01 - Coastal aerosol</option>
+                    <option value="B09">B09 - Water vapour</option>
+                    <option value="CLP">CLP - Cloud probability</option>
+                    <option value="SCL">SCL - Scene classification</option>
+                </select>
+            </div>
+            <div class="date-inline" id="date-carousel-container" style="display: none; align-items:center; gap:0.35rem;">
+                <button class="btn btn-sm" id="date-prev" style="padding: 0.2rem 0.45rem; font-size: 0.8rem; height:28px;">‹</button>
+                <div class="date-carousel-content" id="date-carousel-content" style="display:flex; align-items:center; justify-content:center; padding: 0.35rem 0.6rem; background: #f8f9fa; border-radius: 4px; min-width: 180px; height:28px; border:1px solid #e1e5e9;">
+                    <span id="date-carousel-text" style="font-weight: 600; color: #2c3e50; font-size:0.85rem;">Aucune date disponible</span>
+                </div>
+                <button class="btn btn-sm" id="date-next" style="padding: 0.2rem 0.45rem; font-size: 0.8rem; height:28px;">›</button>
+            </div>
+        </div>
     </div>
     </div> <!-- fin tab-parcelles -->
 
@@ -763,24 +860,7 @@
                     </div>
                     
                     <div class="form-group">
-                        <label for="bande-select">Bande spectrale à afficher</label>
-                        <select id="bande-select" style="width: 100%; padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px;">
-                            <option value="B04">B04 - Red (Rouge)</option>
-                            <option value="B03">B03 - Green (Vert)</option>
-                            <option value="B02">B02 - Blue (Bleu)</option>
-                            <option value="B08">B08 - NIR (Proche infrarouge)</option>
-                            <option value="B11">B11 - SWIR (Infrarouge ondes courtes)</option>
-                            <option value="B12">B12 - SWIR (Infrarouge ondes courtes)</option>
-                            <option value="B05">B05 - Vegetation red edge</option>
-                            <option value="B06">B06 - Vegetation red edge</option>
-                            <option value="B07">B07 - Vegetation red edge</option>
-                            <option value="B08A">B08A - Vegetation red edge</option>
-                            <option value="B01">B01 - Coastal aerosol</option>
-                            <option value="B09">B09 - Water vapour</option>
-                            <option value="CLP">CLP - Cloud probability</option>
-                            <option value="SCL">SCL - Scene classification</option>
-                        </select>
-                        <div style="display:flex; align-items:center; gap:0.5rem; margin-top:0.5rem;">
+                        <div style="display:flex; align-items:center; gap:0.5rem; margin-top:0.25rem;">
                             <label for="cloud-threshold" style="margin:0; font-size:0.9rem;">Seuil nuages (0-1)</label>
                             <input id="cloud-threshold" type="number" step="0.05" min="0" max="1" value="0.5" style="width:100px; padding:0.35rem; border:1px solid #ddd; border-radius:4px;">
                             <button class="btn btn-primary" id="btn-apply-cloud" style="padding:0.35rem 0.6rem; font-size:0.85rem;">Appliquer</button>
@@ -789,19 +869,6 @@
                             <input type="checkbox" id="filter-cloudy-dates" style="width:18px; height:18px; cursor:pointer;">
                             <label for="filter-cloudy-dates" style="margin:0; font-size:0.9rem; cursor:pointer;">Masquer les dates nuageuses</label>
                         </div>
-                    </div>
-                    
-                    <!-- Carrousel de dates d'acquisition -->
-                    <div class="form-group" id="date-carousel-container" style="display: none;">
-                        <label>Date d'acquisition</label>
-                        <div class="date-carousel" id="date-carousel" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem;">
-                            <button class="btn btn-sm" id="date-prev" style="padding: 0.3rem 0.6rem; font-size: 0.875rem;">‹</button>
-                            <div class="date-carousel-content" id="date-carousel-content" style="flex: 1; text-align: center; padding: 0.5rem; background: #f8f9fa; border-radius: 4px; min-height: 2.5rem; display: flex; align-items: center; justify-content: center;">
-                                <span id="date-carousel-text" style="font-weight: 600; color: #2c3e50;">Aucune date disponible</span>
-                            </div>
-                            <button class="btn btn-sm" id="date-next" style="padding: 0.3rem 0.6rem; font-size: 0.875rem;">›</button>
-                        </div>
-                        <div class="date-carousel-info" id="date-carousel-info" style="font-size: 0.75rem; color: #6c757d; margin-top: 0.25rem; text-align: center;"></div>
                     </div>
                     
                     <!-- Encart histogramme -->
@@ -823,6 +890,16 @@
                     <div class="zones-list" id="zones-list">
                         <h3>Zones enregistrées</h3>
                         <div class="zones-grid" id="zones-container"></div>
+                        <!-- Panneau expandable pour les analyses détaillées -->
+                        <div id="zone-analyses-panel" style="display: none; margin-top: 0.75rem; background: white; border: 1px solid #dee2e6; border-radius: 4px; overflow: hidden;">
+                            <div class="analyses-header expanded" id="zone-analyses-header" style="margin: 0;">
+                                <h4 id="zone-analyses-title" style="font-size: 0.85rem; margin: 0;">Analyses de la zone</h4>
+                                <span class="analyses-toggle">▼</span>
+                            </div>
+                            <div class="analyses-content expanded" id="zone-analyses-content" style="max-height: 400px; overflow-y: auto; padding: 0.5rem;">
+                                <p style="color: #6c757d; font-size: 0.75rem; text-align: center; padding: 1rem;">Cliquez sur une zone pour voir ses analyses</p>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="tasks-panel" id="tasks-panel">
@@ -929,8 +1006,9 @@
     </div>
     
     {% load django_browser_reload %}
-    <script src="https://api.mapbox.com/mapbox-gl-js/v2.16.1/mapbox-gl.js"></script>
-    <script src="https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-draw/v1.6.2/mapbox-gl-draw.js"></script>
+    {% load static %}
+    <script src="{% static 'mapbox/mapbox-gl.js' %}" onload="console.log('[Script] mapbox-gl.js chargé depuis static')" onerror="console.error('[Script] Erreur de chargement de mapbox-gl.js depuis static')"></script>
+    <script src="{% static 'mapbox/mapbox-gl-draw.js' %}" onload="console.log('[Script] mapbox-gl-draw.js chargé depuis static')" onerror="console.error('[Script] Erreur de chargement de mapbox-gl-draw.js depuis static')"></script>
     <script>
         const API_BASE = '/api';
         const ANNEE_REFERENCE = {{ annee_reference }};
@@ -1052,24 +1130,6 @@
             'DEFAULT': 'Culture non spécifiée',
             'INCONNU': 'Culture inconnue'
         };
-
-        // Charge et fusionne les codes cultures officiels depuis l'API
-        async function chargerCodesCulturesOfficiels() {
-            try {
-                const resp = await fetch(`${API_BASE}/codes-cultures/`);
-                if (!resp.ok) {
-                    console.warn('Impossible de charger les codes cultures officiels:', resp.status);
-                    return;
-                }
-                const data = await resp.json();
-                if (data.mapping) {
-                    Object.assign(libellesLisibles, data.mapping);
-                    console.info(`Codes cultures officiels chargés: ${Object.keys(data.mapping).length} entrées fusionnées`);
-                }
-            } catch (e) {
-                console.warn('Erreur lors du chargement des codes cultures officiels', e);
-            }
-        }
 
         // Convertit un libellé/code court en libellé lisible
         function getLibelleLisible(libelleCulture, codeCulture) {
@@ -1829,6 +1889,22 @@
 
         // Initialiser la carte avec Mapbox GL
         function initMap() {
+            console.log('[initMap] Initialisation de la carte...');
+            const mapContainer = document.getElementById('map');
+            if (!mapContainer) {
+                console.error('[initMap] Le conteneur map n\'existe pas!');
+                return;
+            }
+            
+            // Vérifier que le conteneur a une taille
+            const containerRect = mapContainer.getBoundingClientRect();
+            console.log('[initMap] Taille du conteneur:', containerRect.width, 'x', containerRect.height);
+            if (containerRect.width === 0 || containerRect.height === 0) {
+                console.warn('[initMap] Le conteneur n\'a pas de taille, attente...');
+                setTimeout(initMap, 100);
+                return;
+            }
+            
             // Mode rectangle simple pour Mapbox Draw (sans dépendance externe)
             const DrawRectangleMode = {
                 ...MapboxDraw.modes.draw_polygon,
@@ -1873,34 +1949,63 @@
                 }
             };
             
+            // Vérifier que mapboxgl est disponible
+            if (typeof mapboxgl === 'undefined') {
+                console.error('[initMap] mapboxgl n\'est pas défini! Impossible d\'initialiser la carte.');
+                return;
+            }
+            
             mapboxgl.accessToken = MAPBOX_ACCESS_TOKEN;
-            map = new mapboxgl.Map({
-                container: 'map',
-                style: MAPBOX_STYLE,
-                center: [2.7694, 49.2117],
-                zoom: 14
-            });
+            console.log('[initMap] Création de la carte Mapbox...');
+            try {
+                map = new mapboxgl.Map({
+                    container: 'map',
+                    style: MAPBOX_STYLE,
+                    center: [2.7694, 49.2117],
+                    zoom: 14
+                });
+                console.log('[initMap] Carte créée avec succès');
+            } catch (error) {
+                console.error('[initMap] Erreur lors de la création de la carte:', error);
+                return;
+            }
             
             map.addControl(new mapboxgl.NavigationControl(), 'top-right');
             
-            mapDraw = new MapboxDraw({
-                userProperties: true,
-                displayControlsDefault: false,
-                modes: {
-                    ...MapboxDraw.modes,
-                    draw_rectangle: DrawRectangleMode
-                },
-                controls: {
-                    polygon: true,
-                    trash: true
+            // Vérifier que MapboxDraw est disponible
+            if (typeof MapboxDraw === 'undefined') {
+                console.error('[initMap] MapboxDraw n\'est pas défini! La carte sera initialisée sans les outils de dessin.');
+            } else {
+                try {
+                    mapDraw = new MapboxDraw({
+                        userProperties: true,
+                        displayControlsDefault: false,
+                        modes: {
+                            ...MapboxDraw.modes,
+                            draw_rectangle: DrawRectangleMode
+                        },
+                        controls: {
+                            polygon: true,
+                            trash: true
+                        }
+                    });
+                    map.addControl(mapDraw, 'top-left');
+                    console.log('[initMap] MapboxDraw ajouté avec succès');
+                } catch (error) {
+                    console.error('[initMap] Erreur lors de l\'ajout de MapboxDraw:', error);
                 }
-            });
-            map.addControl(mapDraw, 'top-left');
+            }
             
             map.on('draw.create', (e) => {
                 const feature = e.features && e.features[0];
+                // #region agent log
+                fetch('http://127.0.0.1:7242/ingest/65ee1f4f-10bd-4ab7-a5b5-3da12c6ea8a8',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'index.html:1980',message:'draw.create event',data:{feature:feature?{type:typeof feature,hasToGeoJSON:typeof feature?.toGeoJSON,constructor:feature?.constructor?.name,keys:Object.keys(feature||{}),geometry:feature?.geometry?{type:feature.geometry.type}:null}:null,featuresLength:e.features?.length},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
+                // #endregion
                 if (feature) {
                     currentZone = feature;
+                    // #region agent log
+                    fetch('http://127.0.0.1:7242/ingest/65ee1f4f-10bd-4ab7-a5b5-3da12c6ea8a8',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'index.html:1982',message:'currentZone assigned',data:{currentZoneType:typeof currentZone,hasToGeoJSON:typeof currentZone?.toGeoJSON,currentZoneGeometry:currentZone?.geometry?{type:currentZone.geometry.type}:null},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'B'})}).catch(()=>{});
+                    // #endregion
                     document.getElementById('save-zone-btn').disabled = false;
                 }
             });
@@ -1911,6 +2016,7 @@
             });
             
             map.on('load', () => {
+                console.log('[initMap] Carte chargée avec succès');
                 // Pré-créer les sources pour parcelles/zones
                 map.addSource('parcelles-source', {
                     type: 'geojson',
@@ -1950,15 +2056,109 @@
                         'line-dasharray': [2, 2]
                     }
                 });
+                
+                // Gestionnaire de clic pour les popups des parcelles
+                const popup = new mapboxgl.Popup({ closeOnClick: true });
+                map.on('click', 'parcelles-fill', (e) => {
+                    const props = e.features[0].properties;
+                    const popupContent = `
+                        <div style="min-width: 200px;">
+                            <h4 style="margin: 0 0 10px 0; color: #2c3e50;">Parcelle ${props.code_parcelle || 'N/A'}${props.est_probable ? ' (probable)' : ''}</h4>
+                            <p style="margin: 5px 0;"><strong>Année:</strong> ${props.annee}</p>
+                            <p style="margin: 5px 0;">
+                                <strong>Culture (RPG):</strong> ${props.libelle_culture}
+                                <span id="prediction-ml-${props.code_parcelle}-${props.annee}" style="margin-left: 10px;"></span>
+                            </p>
+                            <p style="margin: 5px 0;"><strong>Surface:</strong> ${props.surface_parcelle ? props.surface_parcelle.toFixed(2) + ' ha' : '-'}</p>
+                            ${props.pourcentage_couverture ? `<p style="margin: 5px 0;"><strong>Couverture:</strong> ${props.pourcentage_couverture.toFixed(1)}%</p>` : ''}
+                            <button class="btn" onclick="predireCultureML('${props.code_parcelle}', ${props.annee})" 
+                                    style="margin-top: 0.5rem; padding: 0.3rem 0.6rem; font-size: 0.75rem; width: 100%;"
+                                    id="btn-predire-${props.code_parcelle}-${props.annee}">
+                                🔮 Prédire avec ML
+                            </button>
+                        </div>
+                    `;
+                    popup.setLngLat(e.lngLat).setHTML(popupContent).addTo(map);
+                    
+                    // Restaurer les prédictions après affichage du popup
+                    requestAnimationFrame(() => {
+                        setTimeout(() => {
+                            restorePredictions();
+                        }, 100);
+                    });
+                });
+                
+                // Changer le curseur au survol
+                map.on('mouseenter', 'parcelles-fill', () => {
+                    map.getCanvas().style.cursor = 'pointer';
+                });
+                map.on('mouseleave', 'parcelles-fill', () => {
+                    map.getCanvas().style.cursor = '';
+                });
             });
+            
+            // Gestionnaire d'erreur
+            map.on('error', (e) => {
+                console.error('[initMap] Erreur de la carte:', e);
+            });
+            
+            // Vérifier si la carte s'affiche
+            map.on('style.load', () => {
+                console.log('[initMap] Style de la carte chargé');
+            });
+        }
+        
+        // Fonction utilitaire pour calculer les bounds depuis un GeoJSON
+        function getBoundsFromGeoJSON(geojson) {
+            if (!geojson || !geojson.features || geojson.features.length === 0) {
+                return null;
+            }
+            
+            let minLng = Infinity, minLat = Infinity;
+            let maxLng = -Infinity, maxLat = -Infinity;
+            
+            function processCoordinates(coords) {
+                if (Array.isArray(coords[0])) {
+                    coords.forEach(coord => processCoordinates(coord));
+                } else {
+                    const [lng, lat] = coords;
+                    minLng = Math.min(minLng, lng);
+                    minLat = Math.min(minLat, lat);
+                    maxLng = Math.max(maxLng, lng);
+                    maxLat = Math.max(maxLat, lat);
+                }
+            }
+            
+            geojson.features.forEach(feature => {
+                if (feature.geometry && feature.geometry.coordinates) {
+                    processCoordinates(feature.geometry.coordinates);
+                }
+            });
+            
+            if (minLng === Infinity) return null;
+            
+            return [[minLng, minLat], [maxLng, maxLat]];
         }
         
         // Enregistrer une zone
         async function saveZone() {
+            // #region agent log
+            fetch('http://127.0.0.1:7242/ingest/65ee1f4f-10bd-4ab7-a5b5-3da12c6ea8a8',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'index.html:2119',message:'saveZone called',data:{currentZone:currentZone?{type:typeof currentZone,hasToGeoJSON:typeof currentZone?.toGeoJSON,constructor:currentZone?.constructor?.name,keys:Object.keys(currentZone||{})}:null},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A'})}).catch(()=>{});
+            // #endregion
             if (!currentZone) return;
             
             const name = document.getElementById('zone-name').value || `Zone ${Date.now()}`;
-            const geometry = currentZone.toGeoJSON();
+            // #region agent log
+            fetch('http://127.0.0.1:7242/ingest/65ee1f4f-10bd-4ab7-a5b5-3da12c6ea8a8',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'index.html:2122',message:'Before toGeoJSON call',data:{currentZoneType:typeof currentZone,currentZoneKeys:Object.keys(currentZone),hasToGeoJSON:typeof currentZone?.toGeoJSON,currentZoneGeometry:currentZone?.geometry},timestamp:Date.now(),sessionId:'debug-session',runId:'run1',hypothesisId:'A'})}).catch(()=>{});
+            // #endregion
+            // currentZone est déjà un objet GeoJSON Feature (pas un objet Mapbox Draw)
+            // Il n'a pas de méthode toGeoJSON(), on utilise directement sa propriété geometry
+            const geometry = currentZone.geometry;
+            
+            if (!geometry) {
+                console.error('Impossible de récupérer la géométrie de la zone');
+                return;
+            }
             
             try {
                 const response = await fetch(`${API_BASE}/zones/`, {
@@ -1968,7 +2168,7 @@
                     },
                     body: JSON.stringify({
                         nom: name,
-                        geometry: geometry.geometry
+                        geometry: geometry
                     })
                 });
                 
@@ -2002,7 +2202,8 @@
                     zones = Array.isArray(data) ? data : (data.results || []);
                     console.log('Zones chargées:', zones.length);
                     zones.forEach(z => {
-                        console.log(`Zone ${z.id}: ${z.analyses_parcelles ? z.analyses_parcelles.length : 'undefined'} analyses`);
+                        const count = z.analyses_parcelles ? z.analyses_parcelles.length : 0;
+                        console.log(`Zone ${z.id}: ${count} analyses`);
                     });
                     displayZones();
                     // Mettre à jour le dashboard ML
@@ -2036,14 +2237,11 @@
             
             // Parcourir toutes les zones pour collecter les parcelles et analyses
             for (const zone of zones) {
-                // Récupérer les parcelles de la zone
+                // Récupérer les parcelles de la zone (avec pagination complète)
                 try {
-                    const responseParcelles = await fetch(`${API_BASE}/zones/${zone.id}/parcelles/`);
-                    if (responseParcelles.ok) {
-                        const dataParcelles = await responseParcelles.json();
-                        if (dataParcelles.parcelles && dataParcelles.parcelles.length > 0) {
-                            toutesParcellesCollectees = toutesParcellesCollectees.concat(dataParcelles.parcelles);
-                        }
+                    const parcellesZone = await chargerParcellesZone(zone.id);
+                    if (parcellesZone && parcellesZone.length > 0) {
+                        toutesParcellesCollectees = toutesParcellesCollectees.concat(parcellesZone);
                     }
                 } catch (error) {
                     console.warn(`Erreur lors du chargement des parcelles pour la zone ${zone.id}:`, error);
@@ -2081,21 +2279,25 @@
             }
             
             // Ajuster la vue pour afficher toutes les données (parcelles + bandes)
-            const layersAAjuster = [];
-            if (parcellesLayers.length > 0) {
-                layersAAjuster.push(...parcellesLayers);
-            }
-            if (bandesLayers.length > 0) {
-                layersAAjuster.push(...bandesLayers);
-            }
+            if (!map) return;
             
-            if (layersAAjuster.length > 0) {
-                try {
-                    const group = new L.featureGroup(layersAAjuster);
-                    map.fitBounds(group.getBounds().pad(0.1));
-                } catch (e) {
-                    console.warn('Erreur lors de l\'ajustement de la vue:', e);
+            try {
+                const features = [];
+                // Ajouter les parcelles
+                const parcellesSource = map.getSource('parcelles-source');
+                if (parcellesSource && parcellesSource._data && parcellesSource._data.features) {
+                    features.push(...parcellesSource._data.features);
                 }
+                // Ajouter les bandes si nécessaire (les bandes sont gérées différemment)
+                
+                if (features.length > 0) {
+                    const bounds = getBoundsFromGeoJSON({ type: 'FeatureCollection', features: features });
+                    if (bounds) {
+                        map.fitBounds(bounds, { padding: 50, maxZoom: 15 });
+                    }
+                }
+            } catch (e) {
+                console.warn('Erreur lors de l\'ajustement de la vue:', e);
             }
             
             // Marquer comme affiché
@@ -2115,11 +2317,10 @@
                 parcellesAAfficher = parcelles.filter(p => p.annee === anneeFiltre || p.annee === anneeN1);
             }
             
-            // Supprimer les anciennes parcelles
-            parcellesLayers.forEach(layer => {
-                map.removeLayer(layer);
-            });
-            parcellesLayers = [];
+            if (!map) {
+                console.warn('La carte n\'est pas initialisée');
+                return;
+            }
             
             // Obtenir toutes les cultures uniques pour la légende
             const culturesUniques = {};
@@ -2139,59 +2340,64 @@
             // Mettre à jour la légende
             mettreAJourLegende(Object.values(culturesUniques));
             
-            parcellesAAfficher.forEach(parcelle => {
-                if (!parcelle.geometry) return;
-                
-                const codeCulture = parcelle.code_culture || 'INCONNU';
-                const estProbable = !!parcelle.probable;
-                const libelleCultureBrut = estProbable ? 'Parcelle probable' : (parcelle.libelle_culture || '');
-                const libelleCultureLisible = getLibelleLisible(libelleCultureBrut, codeCulture);
-                const couleur = getCouleurCulture(codeCulture, libelleCultureLisible);
-                
-                // Si des bandes sont affichées, n'afficher que les contours
-                const bandesAffichees = bandesLayers.length > 0;
-                
-                const layer = L.geoJSON(parcelle.geometry, {
-                    style: {
-                        color: couleur,
-                        weight: bandesAffichees ? 2 : 2,
-                        opacity: bandesAffichees ? 1 : 0.9,
-                        fillColor: couleur,
-                        fillOpacity: bandesAffichees ? 0 : 0.4  // Pas de remplissage si bandes affichées
-                    }
+            // Si des bandes sont affichées, n'afficher que les contours
+            const bandesAffichees = bandesLayers.length > 0;
+            
+            // Créer les features GeoJSON pour Mapbox
+            const features = parcellesAAfficher
+                .filter(parcelle => parcelle.geometry)
+                .map(parcelle => {
+                    const codeCulture = parcelle.code_culture || 'INCONNU';
+                    const estProbable = !!parcelle.probable;
+                    const libelleCultureBrut = estProbable ? 'Parcelle probable' : (parcelle.libelle_culture || '');
+                    const libelleCultureLisible = getLibelleLisible(libelleCultureBrut, codeCulture);
+                    const couleur = getCouleurCulture(codeCulture, libelleCultureLisible);
+                    
+                    return {
+                        type: 'Feature',
+                        geometry: parcelle.geometry,
+                        properties: {
+                            code_parcelle: parcelle.code_parcelle,
+                            annee: parcelle.annee,
+                            code_culture: codeCulture,
+                            libelle_culture: libelleCultureLisible,
+                            est_probable: estProbable,
+                            surface_parcelle: parcelle.surface_parcelle,
+                            pourcentage_couverture: parcelle.pourcentage_couverture,
+                            fillColor: couleur,
+                            fillOpacity: bandesAffichees ? 0 : 0.4,
+                            strokeColor: couleur,
+                            strokeWidth: 2,
+                            strokeOpacity: bandesAffichees ? 1 : 0.9
+                        }
+                    };
                 });
-                
-                // Ajouter un popup avec les informations de la parcelle
-                const popupContent = `
-                    <div style="min-width: 200px;">
-                        <h4 style="margin: 0 0 10px 0; color: #2c3e50;">Parcelle ${parcelle.code_parcelle || 'N/A'}${estProbable ? ' (probable)' : ''}</h4>
-                        <p style="margin: 5px 0;"><strong>Année:</strong> ${parcelle.annee}</p>
-                        <p style="margin: 5px 0;">
-                            <strong>Culture (RPG):</strong> ${libelleCultureLisible}
-                            <span id="prediction-ml-${parcelle.code_parcelle}-${parcelle.annee}" style="margin-left: 10px;"></span>
-                        </p>
-                        <p style="margin: 5px 0;"><strong>Surface:</strong> ${parcelle.surface_parcelle ? parcelle.surface_parcelle.toFixed(2) + ' ha' : '-'}</p>
-                        ${parcelle.pourcentage_couverture ? `<p style="margin: 5px 0;"><strong>Couverture:</strong> ${parcelle.pourcentage_couverture.toFixed(1)}%</p>` : ''}
-                        <button class="btn" onclick="predireCultureML('${parcelle.code_parcelle}', ${parcelle.annee})" 
-                                style="margin-top: 0.5rem; padding: 0.3rem 0.6rem; font-size: 0.75rem; width: 100%;"
-                                id="btn-predire-${parcelle.code_parcelle}-${parcelle.annee}">
-                            🔮 Prédire avec ML
-                        </button>
-                    </div>
-                `;
-                layer.bindPopup(popupContent);
-                
-                parcellesLayers.push(layer);
-                map.addLayer(layer);
-            });
+            
+            // Mettre à jour la source GeoJSON
+            const source = map.getSource('parcelles-source');
+            if (source) {
+                source.setData({
+                    type: 'FeatureCollection',
+                    features: features
+                });
+            }
+            
+            // Stocker les parcelles pour les popups (utiliser un Map pour accès rapide)
+            parcellesLayers = parcellesAAfficher.filter(p => p.geometry);
             
             // Mettre à jour le style des parcelles selon si des bandes sont affichées
             mettreAJourStyleParcelles();
             
             // Ajuster la vue pour afficher toutes les parcelles
-            if (parcellesLayers.length > 0) {
-                const group = new L.featureGroup(parcellesLayers);
-                map.fitBounds(group.getBounds().pad(0.1));
+            if (features.length > 0) {
+                const bounds = getBoundsFromGeoJSON({ type: 'FeatureCollection', features: features });
+                if (bounds && map) {
+                    try {
+                        map.fitBounds(bounds, { padding: 50, maxZoom: 15 });
+                    } catch (e) {
+                        console.warn('Erreur lors de l\'ajustement de la vue:', e);
+                    }
+                }
             }
             
             // Mettre à jour la timeline
@@ -2281,9 +2487,11 @@
         
         // Masquer les parcelles
         function masquerParcelles() {
-            parcellesLayers.forEach(layer => {
-                map.removeLayer(layer);
-            });
+            if (!map) return;
+            const source = map.getSource('parcelles-source');
+            if (source) {
+                source.setData({ type: 'FeatureCollection', features: [] });
+            }
             parcellesLayers = [];
             toutesParcelles = [];
             anneeSelectionnee = null;
@@ -2425,18 +2633,22 @@
         
         // Mettre à jour le carrousel de dates
         function mettreAJourCarrouselDates() {
-            const container = document.getElementById('date-carousel-container');
-            const text = document.getElementById('date-carousel-text');
-            const info = document.getElementById('date-carousel-info');
-            const prevBtn = document.getElementById('date-prev');
-            const nextBtn = document.getElementById('date-next');
-            
-            if (datesDisponibles.length === 0) {
-                if (container) container.style.display = 'none';
-                return;
-            }
-            
-            if (container) container.style.display = 'block';
+                const container = document.getElementById('date-carousel-container');
+                const text = document.getElementById('date-carousel-text');
+                const info = document.getElementById('date-carousel-info');
+                const prevBtn = document.getElementById('date-prev');
+                const nextBtn = document.getElementById('date-next');
+                
+                // Toujours afficher le sélecteur de date (même si vide) pour qu'il soit visible dans la barre
+                if (container) container.style.display = 'flex';
+                
+                if (datesDisponibles.length === 0) {
+                    if (text) text.textContent = 'Aucune date disponible';
+                    if (info) info.textContent = '';
+                    if (prevBtn) { prevBtn.disabled = true; prevBtn.style.opacity = '0.5'; prevBtn.style.cursor = 'not-allowed'; }
+                    if (nextBtn) { nextBtn.disabled = true; nextBtn.style.opacity = '0.5'; nextBtn.style.cursor = 'not-allowed'; }
+                    return;
+                }
             
             // S'assurer que l'index est valide
             if (dateSelectionneeIndex >= datesDisponibles.length) {
@@ -2843,6 +3055,11 @@
         
         // Afficher les bandes Sentinel sur la carte (filtrées par la bande sélectionnée et la date)
         function afficherBandesSurCarte(analyses) {
+            if (!map) {
+                console.warn('La carte n\'est pas initialisée');
+                return;
+            }
+            
             // Stocker les analyses pour mise à jour rapide
             if (analyses && analyses.length > 0) {
                 analysesAvecBandes = analyses;
@@ -2964,33 +3181,154 @@
                         // Appliquer le masque si on a des géométries
                         if (parcellesGeometries.length > 0) {
                             appliquerMasqueParcelles(normalizedImageUrl, bbox, parcellesGeometries, function(maskedImageUrl) {
-                                // Créer l'image overlay avec l'image masquée
-                                const imageLayer = L.imageOverlay(maskedImageUrl, imageBounds, {
-                                    opacity: 0.7,
-                                    interactive: true,
-                                    errorOverlayUrl: '',
-                                    zIndex: 100
-                                });
-                                
-                                ajouterImageLayer(imageLayer, bande, analyse, maskedImageUrl, bandesAffichees, bandesErreur, bandesEnCours);
+                                // Créer l'image overlay avec Mapbox GL JS
+                                ajouterImageLayerMapbox(maskedImageUrl, imageBounds, bande, analyse, bandesAffichees, bandesErreur, bandesEnCours);
                             });
                         } else {
                             // Pas de géométrie disponible, utiliser l'image normalisée directement
-                            const imageLayer = L.imageOverlay(normalizedImageUrl, imageBounds, {
-                                opacity: 0.7,
-                                interactive: true,
-                                errorOverlayUrl: '',
-                                zIndex: 100
-                            });
-                            
-                            ajouterImageLayer(imageLayer, bande, analyse, normalizedImageUrl, bandesAffichees, bandesErreur, bandesEnCours);
+                            ajouterImageLayerMapbox(normalizedImageUrl, imageBounds, bande, analyse, bandesAffichees, bandesErreur, bandesEnCours);
                         }
                     });
                 });
             });
         }
         
-        // Fonction helper pour ajouter une image layer à la carte
+        // Fonction helper pour ajouter une image layer à la carte avec Mapbox GL JS
+        function ajouterImageLayerMapbox(imageUrl, imageBounds, bande, analyse, bandesAffichees, bandesErreur, bandesEnCours) {
+            if (!map) {
+                console.warn('La carte n\'est pas initialisée');
+                return;
+            }
+            
+            const sourceId = `bande-image-${bande.id}`;
+            const layerId = `bande-image-layer-${bande.id}`;
+            
+            // Vérifier si la source/layer existe déjà sur la carte ou dans les arrays
+            const sourceExists = map.getSource(sourceId);
+            const layerExists = map.getLayer(layerId);
+            const sourceInArray = bandesSources.includes(sourceId);
+            const layerInArray = bandesLayers.includes(layerId);
+            
+            if (sourceExists || layerExists || sourceInArray || layerInArray) {
+                console.log(`[Bandes] Source/Layer ${sourceId}/${layerId} existe déjà, nettoyage...`);
+                if (layerExists) {
+                    map.removeLayer(layerId);
+                }
+                if (sourceExists) {
+                    map.removeSource(sourceId);
+                }
+                // Retirer des arrays si présents
+                const sourceIndex = bandesSources.indexOf(sourceId);
+                if (sourceIndex !== -1) {
+                    bandesSources.splice(sourceIndex, 1);
+                }
+                const layerIndex = bandesLayers.indexOf(layerId);
+                if (layerIndex !== -1) {
+                    bandesLayers.splice(layerIndex, 1);
+                }
+            }
+            
+            // Charger l'image d'abord pour vérifier qu'elle existe
+            const img = new Image();
+            img.onerror = function() {
+                console.error('Erreur de chargement de l\'image normalisée pour la bande', bande.id);
+                bandesErreur++;
+                bandesEnCours--;
+                if (bandesEnCours === 0) {
+                    afficherResumeBandes(bandesAffichees, bandesErreur);
+                }
+            };
+            img.onload = function() {
+                console.debug('Image normalisée chargée avec succès pour la bande', bande.id);
+                
+                try {
+                    // Ajouter la source image
+                    map.addSource(sourceId, {
+                        type: 'image',
+                        url: imageUrl,
+                        coordinates: [
+                            [imageBounds[0][1], imageBounds[0][0]], // southwest
+                            [imageBounds[1][1], imageBounds[0][0]], // southeast
+                            [imageBounds[1][1], imageBounds[1][0]], // northeast
+                            [imageBounds[0][1], imageBounds[1][0]]  // northwest
+                        ]
+                    });
+                    
+                    // Ajouter le layer
+                    map.addLayer({
+                        id: layerId,
+                        type: 'raster',
+                        source: sourceId,
+                        paint: {
+                            'raster-opacity': 0.7
+                        }
+                    });
+                    
+                    bandesAffichees++;
+                    bandesEnCours--;
+                    
+                    // Ajouter aux arrays seulement si pas déjà présent
+                    if (!bandesSources.includes(sourceId)) {
+                        bandesSources.push(sourceId);
+                    }
+                    if (!bandesLayers.includes(layerId)) {
+                        bandesLayers.push(layerId);
+                    }
+                } catch (error) {
+                    console.error(`[Bandes] Erreur lors de l'ajout de la source/layer pour la bande ${bande.id}:`, error);
+                    bandesErreur++;
+                    bandesEnCours--;
+                    if (bandesEnCours === 0) {
+                        afficherResumeBandes(bandesAffichees, bandesErreur);
+                    }
+                    return;
+                }
+                
+                // Ajouter un popup au clic
+                const cloudRatioClp = bande.metadata && bande.metadata.cloud_ratio_clp !== undefined ? bande.metadata.cloud_ratio_clp : null;
+                const cloudRatioScl = bande.metadata && bande.metadata.cloud_ratio_scl !== undefined ? bande.metadata.cloud_ratio_scl : null;
+                
+                const popupContent = `
+                    <div style="min-width: 200px;">
+                        <h4 style="margin: 0 0 10px 0; color: #2c3e50;">Bande Sentinel Hub - ${bande.nom_bande}</h4>
+                        <p style="margin: 5px 0;"><strong>Bande:</strong> ${bande.nom_bande} - ${getNomBande(bande.nom_bande)}</p>
+                        <p style="margin: 5px 0;"><strong>Date d'acquisition:</strong> ${new Date(bande.date_debut).toLocaleDateString('fr-FR')}</p>
+                        ${analyse.parcelle ? `<p style="margin: 5px 0;"><strong>Parcelle:</strong> ${analyse.parcelle.code_parcelle || 'N/A'}</p>` : ''}
+                        ${analyse.libelle_culture ? `<p style="margin: 5px 0;"><strong>Culture:</strong> ${getLibelleLisible(analyse.libelle_culture, analyse.code_culture)}</p>` : ''}
+                        ${cloudRatioClp !== null ? `<p style="margin: 5px 0;"><strong>Nuages (CLP):</strong> ${(cloudRatioClp * 100).toFixed(1)}%</p>` : ''}
+                        ${cloudRatioScl !== null ? `<p style="margin: 5px 0;"><strong>Nuages/Ombres (SCL):</strong> ${(cloudRatioScl * 100).toFixed(1)}%</p>` : ''}
+                        <p style="margin: 5px 0; font-size: 0.85rem; color: #6c757d;"><em>Image normalisée (dégradé vert-rouge)</em></p>
+                        <button class="btn" onclick="afficherTuile('${imageUrl.replace(/'/g, "\\'")}', '${bande.date_debut}', '${bande.date_fin}')" style="margin-top: 0.5rem; padding: 0.3rem 0.6rem; font-size: 0.75rem;">
+                            Voir en grand
+                        </button>
+                    </div>
+                `;
+                
+                const popup = new mapboxgl.Popup({ closeOnClick: true });
+                map.on('click', layerId, (e) => {
+                    popup.setLngLat(e.lngLat).setHTML(popupContent).addTo(map);
+                });
+                
+                // Changer le curseur au survol
+                map.on('mouseenter', layerId, () => {
+                    map.getCanvas().style.cursor = 'pointer';
+                });
+                map.on('mouseleave', layerId, () => {
+                    map.getCanvas().style.cursor = '';
+                });
+                
+                if (bandesEnCours === 0) {
+                    afficherResumeBandes(bandesAffichees, bandesErreur);
+                    afficherHistogramme();
+                }
+                
+                // Mettre à jour le style des parcelles pour n'afficher que les contours
+                mettreAJourStyleParcelles();
+            };
+            img.src = imageUrl;
+        }
+        
+        // Fonction helper pour ajouter une image layer à la carte (ancienne version Leaflet - conservée pour compatibilité)
         function ajouterImageLayer(imageLayer, bande, analyse, imageUrl, bandesAffichees, bandesErreur, bandesEnCours) {
                         const img = new Image();
                         img.onerror = function() {
@@ -3138,20 +3476,77 @@
         
         // Masquer les bandes sur la carte
         function masquerBandesSurCarte() {
-            // Supprimer les layers Mapbox
-            bandesLayers.forEach(layer => {
-                if (map && map.getLayer(layer)) {
-                    map.removeLayer(layer);
-                }
-            });
-            bandesLayers = [];
+            if (!map) return;
             
-            // Supprimer les sources Mapbox
-            bandesSources.forEach(sourceId => {
-                if (map && map.getSource(sourceId)) {
-                    map.removeSource(sourceId);
+            console.log(`[Tuiles] Masquage des bandes: ${bandesLayers.length} layers, ${bandesSources.length} sources`);
+            
+            try {
+                // Obtenir le style actuel pour trouver tous les layers et sources de bandes
+                const style = map.getStyle();
+                const layersToRemove = [];
+                const sourcesToRemove = [];
+                
+                // Trouver tous les layers de bandes (raster ou image)
+                if (style && style.layers) {
+                    style.layers.forEach(layer => {
+                        // Vérifier si c'est un layer de bande (commence par bande-raster-layer- ou bande-image-layer-)
+                        if (layer.id && (
+                            layer.id.startsWith('bande-raster-layer-') || 
+                            layer.id.startsWith('bande-image-layer-')
+                        )) {
+                            layersToRemove.push(layer.id);
+                            // Noter la source associée
+                            if (layer.source && !sourcesToRemove.includes(layer.source)) {
+                                sourcesToRemove.push(layer.source);
+                            }
+                        }
+                    });
                 }
-            });
+                
+                // Ajouter aussi les layers/sources des arrays (au cas où ils ne seraient pas dans le style)
+                bandesLayers.forEach(layer => {
+                    if (typeof layer === 'string' && !layersToRemove.includes(layer)) {
+                        layersToRemove.push(layer);
+                    }
+                });
+                
+                bandesSources.forEach(sourceId => {
+                    if (typeof sourceId === 'string' && !sourcesToRemove.includes(sourceId)) {
+                        sourcesToRemove.push(sourceId);
+                    }
+                });
+                
+                // Supprimer tous les layers trouvés (doit être fait avant les sources)
+                layersToRemove.forEach(layerId => {
+                    try {
+                        if (map.getLayer(layerId)) {
+                            map.removeLayer(layerId);
+                            console.log(`[Tuiles] Layer ${layerId} supprimé`);
+                        }
+                    } catch (error) {
+                        console.warn(`[Tuiles] Erreur lors de la suppression du layer ${layerId}:`, error);
+                    }
+                });
+                
+                // Supprimer toutes les sources trouvées (après les layers)
+                sourcesToRemove.forEach(sourceId => {
+                    try {
+                        if (map.getSource(sourceId)) {
+                            map.removeSource(sourceId);
+                            console.log(`[Tuiles] Source ${sourceId} supprimée`);
+                        }
+                    } catch (error) {
+                        console.warn(`[Tuiles] Erreur lors de la suppression de la source ${sourceId}:`, error);
+                    }
+                });
+                
+                console.log(`[Tuiles] ${layersToRemove.length} layers et ${sourcesToRemove.length} sources supprimés`);
+            } catch (error) {
+                console.error('[Tuiles] Erreur lors du masquage des bandes:', error);
+            }
+            
+            // Réinitialiser les arrays
+            bandesLayers = [];
             bandesSources = [];
             
             // Réafficher les parcelles avec remplissage quand les bandes sont masquées
@@ -3232,10 +3627,123 @@
             }
         }
         
+        // Afficher les analyses détaillées d'une zone dans le panneau expandable
+        async function afficherAnalysesZone(zoneId) {
+            const panel = document.getElementById('zone-analyses-panel');
+            const titleEl = document.getElementById('zone-analyses-title');
+            const contentEl = document.getElementById('zone-analyses-content');
+            
+            if (!panel || !titleEl || !contentEl) return;
+            
+            // Trouver la zone
+            const zone = zones.find(z => z.id === zoneId);
+            if (!zone) {
+                panel.style.display = 'none';
+                return;
+            }
+            
+            // Afficher le panneau
+            panel.style.display = 'block';
+            titleEl.textContent = `Analyses de la zone ${zone.nom || zoneId} (${zone.analyses_parcelles ? zone.analyses_parcelles.length : 0})`;
+            
+            // Charger les analyses si nécessaire
+            let analyses = zone.analyses_parcelles || [];
+            if (analyses.length === 0) {
+                analyses = await loadAnalysesForZone(zoneId, true);
+            }
+            
+            if (analyses.length === 0) {
+                contentEl.innerHTML = '<p style="color: #6c757d; font-size: 0.75rem; text-align: center; padding: 1rem;">Aucune analyse disponible</p>';
+                return;
+            }
+            
+            // Générer le HTML des analyses
+            contentEl.innerHTML = analyses.map(a => {
+                const libelleCulture = getLibelleLisible(a.libelle_culture, a.code_culture) || 'Non identifié';
+                const libelleML = a.donnees_sentinel && a.donnees_sentinel.prediction_ml ? 
+                    '<span style="color: #27ae60; font-weight: bold;">[ML] ' + libelleCulture + '</span>' :
+                    libelleCulture;
+                const libelleRPG = a.parcelle && a.parcelle.libelle_culture ? 
+                    ' <span style="color: #95a5a6; font-size: 0.85em;"> (RPG: ' + getLibelleLisible(a.parcelle.libelle_culture, a.parcelle.code_culture) + ')</span>' : 
+                    '';
+                
+                return `
+                <div class="analyse-item" id="analyse-item-${a.id}">
+                    <h4 style="font-size: 0.8rem; margin-bottom: 0.2rem;">
+                        ${a.annee} - Parcelle ${a.parcelle ? a.parcelle.code_parcelle : 'N/A'}: ${libelleML}${libelleRPG}
+                        <span id="prediction-ml-analyse-${a.id}" style="margin-left: 10px;"></span>
+                    </h4>
+                    ${(() => {
+                        if (!a.donnees_sentinel || !a.donnees_sentinel.prediction_ml_result || !a.donnees_sentinel.prediction_ml_result.label_rpg) return '';
+                        const mlLibelle = getLibelleLisible(a.donnees_sentinel.prediction_ml_result.culture, a.code_culture);
+                        const rpgLibelle = getLibelleLisible(a.donnees_sentinel.prediction_ml_result.label_rpg, a.parcelle ? a.parcelle.code_culture : '');
+                        const isIdentique = a.donnees_sentinel.prediction_ml_result.culture === a.donnees_sentinel.prediction_ml_result.label_rpg;
+                        const statusHtml = isIdentique ? 
+                            ' <span style="color: #27ae60;">✓ Identique</span>' : 
+                            ' <span style="color: #e74c3c;">✗ Différent</span>';
+                        return '<p style="font-size: 0.7rem; color: #7f8c8d; margin: 0.1rem 0;">Comparaison: ML=' + mlLibelle + ' vs RPG=' + rpgLibelle + statusHtml + '</p>';
+                    })()}
+                    ${a.confiance ? '<p style="font-size: 0.7rem; color: #6c757d; margin: 0.1rem 0;">Confiance: ' + (a.confiance * 100).toFixed(1) + '%</p>' : ''}
+                    ${(() => {
+                        if (!a.donnees_sentinel || !a.donnees_sentinel.probabilites || Object.keys(a.donnees_sentinel.probabilites).length === 0) return '';
+                        const probEntries = Object.entries(a.donnees_sentinel.probabilites)
+                            .filter(([label, prob]) => prob != null && !isNaN(prob))
+                            .map(([label, prob]) => ({ 
+                                label, 
+                                prob: typeof prob === 'number' ? (prob * 100).toFixed(1) : parseFloat(prob).toFixed(1)
+                            }))
+                            .sort((a, b) => parseFloat(b.prob) - parseFloat(a.prob));
+                        const probListItems = probEntries.map(({ label, prob }) => {
+                            const isPredicted = label === a.libelle_culture || label === (a.donnees_sentinel && a.donnees_sentinel.prediction_ml_result && a.donnees_sentinel.prediction_ml_result.culture);
+                            const color = isPredicted ? '#27ae60' : '#7f8c8d';
+                            const weight = isPredicted ? 'bold' : 'normal';
+                            return '<li style="color: ' + color + '; font-weight: ' + weight + '; margin: 2px 0;">' + getLibelleLisible(label, label) + ': <strong>' + prob + '%</strong></li>';
+                        }).join('');
+                        return '<details style="margin-top: 5px;" open><summary style="cursor: pointer; color: #3498db; font-size: 0.7rem; user-select: none;">📊 Probabilités ML (' + Object.keys(a.donnees_sentinel.probabilites).length + ')</summary><ul style="margin: 5px 0; padding-left: 20px; font-size: 0.65rem; max-height: 150px; overflow-y: auto; list-style-type: disc;">' + probListItems + '</ul></details>';
+                    })()}
+                    ${(() => {
+                        if (!a.bandes || a.bandes.length === 0) return '';
+                        const buttonHtml = a.parcelle ? 
+                            '<button class="btn" onclick="predireCultureMLAnalyse(' + a.id + ', \'' + a.parcelle.code_parcelle + '\', ' + a.annee + ')" style="margin-left: 10px; padding: 0.15rem 0.3rem; font-size: 0.65rem;" id="btn-predire-analyse-' + a.id + '">🔮 Prédire ML</button>' : 
+                            '';
+                        return '<p style="font-size: 0.65rem; color: #6c757d; margin: 0.1rem 0;">' + a.bandes.length + ' bande(s)' + buttonHtml + '</p>';
+                    })()}
+                </div>
+                `;
+            }).join('');
+            
+            // Restaurer les prédictions ML
+            requestAnimationFrame(() => {
+                setTimeout(() => {
+                    restorePredictions();
+                }, 200);
+            });
+        }
+        
+        // Attendre que la carte soit complètement initialisée
+        function waitForMap(callback) {
+            if (map && map.isStyleLoaded()) {
+                callback();
+            } else if (map) {
+                // La carte existe mais n'est pas encore chargée, attendre l'événement 'load'
+                map.once('load', callback);
+            } else {
+                // Attendre que la carte soit créée
+                setTimeout(() => waitForMap(callback), 50);
+            }
+        }
+        
         // Afficher les tuiles XYZ pour une zone avec Mapbox
         async function afficherTuilesZone(zoneId) {
             if (!map) {
-                console.error('[Tuiles] La carte n\'est pas initialisée');
+                console.warn('[Tuiles] La carte n\'est pas encore initialisée, attente...');
+                waitForMap(() => afficherTuilesZone(zoneId));
+                return;
+            }
+            
+            // Attendre que la carte soit complètement chargée
+            if (!map.isStyleLoaded()) {
+                map.once('load', () => afficherTuilesZone(zoneId));
                 return;
             }
             
@@ -3383,43 +3891,236 @@
                                 const tileUrl = `${API_BASE}/bandes/${bande.id}/tile/{z}/{x}/{y}.png${normalizeParams}`;
                                 
                                 try {
-                                    // Vérifier si la source existe déjà
-                                    if (map.getSource(sourceId)) {
-                                        console.log(`[Tuiles] Source ${sourceId} existe déjà, suppression...`);
-                                        if (map.getLayer(layerId)) {
+                                    // Vérifier si la source/layer existe déjà sur la carte ou dans les arrays
+                                    const sourceExists = map.getSource(sourceId);
+                                    const layerExists = map.getLayer(layerId);
+                                    const sourceInArray = bandesSources.includes(sourceId);
+                                    const layerInArray = bandesLayers.includes(layerId);
+                                    
+                                    if (sourceExists || layerExists || sourceInArray || layerInArray) {
+                                        console.log(`[Tuiles] Source/Layer ${sourceId}/${layerId} existe déjà, nettoyage...`);
+                                        if (layerExists) {
                                             map.removeLayer(layerId);
                                         }
-                                        map.removeSource(sourceId);
+                                        if (sourceExists) {
+                                            map.removeSource(sourceId);
+                                        }
+                                        // Retirer des arrays si présents
+                                        const sourceIndex = bandesSources.indexOf(sourceId);
+                                        if (sourceIndex !== -1) {
+                                            bandesSources.splice(sourceIndex, 1);
+                                        }
+                                        const layerIndex = bandesLayers.indexOf(layerId);
+                                        if (layerIndex !== -1) {
+                                            bandesLayers.splice(layerIndex, 1);
+                                        }
                                     }
                                     
+                                    // Ajouter la source
                                     map.addSource(sourceId, {
                                         type: 'raster',
                                         tiles: [tileUrl],
                                         tileSize: 256,
-                                        bounds: [minLon, minLat, maxLon, maxLat],
+                                        bounds: [minLon, minLat, maxLon, maxLat], // [west, south, east, north]
                                         minzoom: 0,
                                         maxzoom: 18
                                     });
                                     
-                                    map.addLayer({
+                                    console.log(`[Tuiles] Source ${sourceId} ajoutée avec bounds: [${minLon}, ${minLat}, ${maxLon}, ${maxLat}]`);
+                                    
+                                    // Vérifier que la source est bien ajoutée
+                                    if (!map.getSource(sourceId)) {
+                                        throw new Error(`La source ${sourceId} n'a pas pu être ajoutée`);
+                                    }
+                                    
+                                    // Ajouter le layer AVANT les layers de parcelles pour qu'il soit visible
+                                    // Chercher le premier layer de parcelle pour insérer avant
+                                    let beforeId = null;
+                                    try {
+                                        const style = map.getStyle();
+                                        if (style && style.layers) {
+                                            const parcelleLayer = style.layers.find(l => 
+                                                l.id === 'parcelles-fill' || l.id === 'parcelles-line'
+                                            );
+                                            if (parcelleLayer) {
+                                                beforeId = parcelleLayer.id;
+                                            }
+                                        }
+                                    } catch (e) {
+                                        console.warn('[Tuiles] Impossible de déterminer beforeId:', e);
+                                    }
+                                    
+                                    const layerConfig = {
                                         id: layerId,
                                         type: 'raster',
                                         source: sourceId,
                                         paint: {
-                                            'raster-opacity': 0.7
+                                            'raster-opacity': 0.8 // Augmenté pour meilleure visibilité
+                                        }
+                                    };
+                                    
+                                    if (beforeId) {
+                                        layerConfig.beforeId = beforeId;
+                                    }
+                                    
+                                    map.addLayer(layerConfig);
+                                    
+                                    // Vérifier que le layer est bien ajouté
+                                    if (!map.getLayer(layerId)) {
+                                        throw new Error(`Le layer ${layerId} n'a pas pu être ajouté`);
+                                    }
+                                    
+                                    // Ajouter aux arrays seulement si pas déjà présent
+                                    if (!bandesSources.includes(sourceId)) {
+                                        bandesSources.push(sourceId);
+                                    }
+                                    if (!bandesLayers.includes(layerId)) {
+                                        bandesLayers.push(layerId);
+                                    }
+                                    
+                                    console.log(`[Tuiles] ✓ Tuile XYZ ajoutée pour bande ${bande.id} (${nomBande})`);
+                                    console.log(`[Tuiles]   - Source: ${sourceId}`);
+                                    console.log(`[Tuiles]   - Layer: ${layerId}`);
+                                    console.log(`[Tuiles]   - URL: ${tileUrl}`);
+                                    console.log(`[Tuiles]   - Bounds: [${minLon}, ${minLat}, ${maxLon}, ${maxLat}]`);
+                                    console.log(`[Tuiles]   - BeforeId: ${beforeId || 'null (ajouté au-dessus)'}`);
+                                    
+                                    // Ajouter des gestionnaires d'événements pour déboguer
+                                    map.once('sourcedata', (e) => {
+                                        if (e.sourceId === sourceId) {
+                                            if (e.isSourceLoaded) {
+                                                console.log(`[Tuiles] ✓ Source ${sourceId} chargée avec succès`);
+                                            } else {
+                                                console.warn(`[Tuiles] ⚠ Source ${sourceId} en cours de chargement`);
+                                            }
                                         }
                                     });
                                     
-                                    bandesSources.push(sourceId);
-                                    bandesLayers.push(layerId);
+                                    map.once('error', (e) => {
+                                        if (e.sourceId === sourceId) {
+                                            console.error(`[Tuiles] ✗ Erreur de source ${sourceId}:`, e.error);
+                                        }
+                                    });
                                     
-                                    console.log(`[Tuiles] Tuile XYZ ajoutée pour bande ${bande.id} (${nomBande})`);
                                 } catch (error) {
-                                    console.error(`[Tuiles] Erreur lors de l'ajout de la bande ${bande.id}:`, error);
+                                    console.error(`[Tuiles] ✗ Erreur lors de l'ajout de la bande ${bande.id}:`, error);
+                                    console.error(`[Tuiles]   Détails:`, {
+                                        sourceId,
+                                        layerId,
+                                        tileUrl,
+                                        bbox: { minLon, minLat, maxLon, maxLat },
+                                        errorMessage: error.message,
+                                        errorStack: error.stack
+                                    });
+                                    // Nettoyer en cas d'erreur
+                                    try {
+                                        if (map.getLayer(layerId)) {
+                                            map.removeLayer(layerId);
+                                        }
+                                        if (map.getSource(sourceId)) {
+                                            map.removeSource(sourceId);
+                                        }
+                                    } catch (cleanupError) {
+                                        console.warn(`[Tuiles] Erreur lors du nettoyage après erreur:`, cleanupError);
+                                    }
                                 }
                             });
                             
                             console.log(`[Tuiles] ${bandesPourDateSelectionnee.length} tuiles XYZ ajoutées pour la zone ${zoneId} avec la bande ${nomBande}`);
+                            
+                            // Vérifier que les sources et layers sont bien présents
+                            setTimeout(() => {
+                                const sourcesAdded = bandesSources.filter(id => map.getSource(id)).length;
+                                const layersAdded = bandesLayers.filter(id => map.getLayer(id)).length;
+                                console.log(`[Tuiles] Vérification après ajout:`);
+                                console.log(`[Tuiles]   - Sources présentes sur la carte: ${sourcesAdded}/${bandesSources.length}`);
+                                console.log(`[Tuiles]   - Layers présents sur la carte: ${layersAdded}/${bandesLayers.length}`);
+                                
+                                if (sourcesAdded < bandesSources.length) {
+                                    console.warn(`[Tuiles] ⚠ Certaines sources ne sont pas présentes sur la carte`);
+                                    bandesSources.forEach(id => {
+                                        if (!map.getSource(id)) {
+                                            console.warn(`[Tuiles]   - Source manquante: ${id}`);
+                                        }
+                                    });
+                                }
+                                
+                                if (layersAdded < bandesLayers.length) {
+                                    console.warn(`[Tuiles] ⚠ Certains layers ne sont pas présents sur la carte`);
+                                    bandesLayers.forEach(id => {
+                                        if (!map.getLayer(id)) {
+                                            console.warn(`[Tuiles]   - Layer manquant: ${id}`);
+                                        }
+                                    });
+                                }
+                                
+                                // Tester une URL de tuile pour vérifier l'accessibilité
+                                if (bandesPourDateSelectionnee.length > 0) {
+                                    const firstBande = bandesPourDateSelectionnee[0];
+                                    const testZ = Math.floor(map.getZoom() || 10);
+                                    const center = map.getCenter();
+                                    const testX = Math.floor((center.lng + 180) / 360 * Math.pow(2, testZ));
+                                    const testY = Math.floor((1 - Math.log(Math.tan(center.lat * Math.PI / 180) + 1 / Math.cos(center.lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, testZ));
+                                    
+                                    const normalizeParams = statsGlobales ? 
+                                        `?normalize=true&min=${statsGlobales.percentile_2}&max=${statsGlobales.percentile_98}` : '';
+                                    const testUrl = `${API_BASE}/bandes/${firstBande.id}/tile/${testZ}/${testX}/${testY}.png${normalizeParams}`;
+                                    
+                                    console.log(`[Tuiles] Test d'accès à une tuile: ${testUrl}`);
+                                    fetch(testUrl, { method: 'HEAD' })
+                                        .then(response => {
+                                            if (response.ok) {
+                                                console.log(`[Tuiles] ✓ Tuile accessible (status: ${response.status})`);
+                                            } else {
+                                                console.warn(`[Tuiles] ⚠ Tuile retourne un status ${response.status}`);
+                                            }
+                                        })
+                                        .catch(error => {
+                                            console.error(`[Tuiles] ✗ Erreur lors du test de la tuile:`, error);
+                                        });
+                                }
+                            }, 1000);
+                            
+                            // Centrer la carte sur les bounds des tuiles si des tuiles ont été ajoutées
+                            if (bandesPourDateSelectionnee.length > 0) {
+                                // Calculer les bounds combinés de toutes les bandes
+                                let combinedMinLon = Infinity;
+                                let combinedMinLat = Infinity;
+                                let combinedMaxLon = -Infinity;
+                                let combinedMaxLat = -Infinity;
+                                
+                                bandesPourDateSelectionnee.forEach(bande => {
+                                    if (bande.metadata && bande.metadata.bbox) {
+                                        const [minLon, minLat, maxLon, maxLat] = bande.metadata.bbox;
+                                        combinedMinLon = Math.min(combinedMinLon, minLon);
+                                        combinedMinLat = Math.min(combinedMinLat, minLat);
+                                        combinedMaxLon = Math.max(combinedMaxLon, maxLon);
+                                        combinedMaxLat = Math.max(combinedMaxLat, maxLat);
+                                    }
+                                });
+                                
+                                if (isFinite(combinedMinLon) && isFinite(combinedMinLat) && 
+                                    isFinite(combinedMaxLon) && isFinite(combinedMaxLat) &&
+                                    combinedMinLon < combinedMaxLon && combinedMinLat < combinedMaxLat) {
+                                    
+                                    setTimeout(() => {
+                                        try {
+                                            const bounds = [
+                                                [combinedMinLon, combinedMinLat],
+                                                [combinedMaxLon, combinedMaxLat]
+                                            ];
+                                            console.log(`[Tuiles] Centrage de la carte sur les bounds:`, bounds);
+                                            map.fitBounds(bounds, {
+                                                padding: { top: 50, bottom: 50, left: 50, right: 50 },
+                                                maxZoom: 15,
+                                                duration: 1000
+                                            });
+                                        } catch (error) {
+                                            console.warn(`[Tuiles] Erreur lors du centrage:`, error);
+                                        }
+                                    }, 500);
+                                }
+                            }
                             
                             // Afficher l'histogramme avec les données chargées
                             afficherHistogramme();
@@ -3489,16 +4190,21 @@
         
         // Mettre à jour le style des parcelles selon si des bandes sont affichées
         function mettreAJourStyleParcelles() {
+            if (!map) return;
             const bandesAffichees = bandesLayers.length > 0;
+            const source = map.getSource('parcelles-source');
+            if (!source || !source._data) return;
             
-            parcellesLayers.forEach(layer => {
-                if (layer.setStyle) {
-                    layer.setStyle({
-                        fillOpacity: bandesAffichees ? 0 : 0.4,  // Pas de remplissage si bandes affichées
-                        opacity: bandesAffichees ? 1 : 0.9
-                    });
+            // Mettre à jour les propriétés des features
+            source._data.features.forEach(feature => {
+                if (feature.properties) {
+                    feature.properties.fillOpacity = bandesAffichees ? 0 : 0.4;
+                    feature.properties.strokeOpacity = bandesAffichees ? 1 : 0.9;
                 }
             });
+            
+            // Rafraîchir la source
+            source.setData(source._data);
         }
         
         // Écouter les changements de sélection de bande
@@ -3634,18 +4340,62 @@
             document.getElementById('legend-container').style.display = 'none';
         }
         
-        // Charger et afficher les parcelles d'une zone
-        async function chargerParcellesZone(zoneId) {
+        // Charger et afficher les parcelles d'une zone (avec gestion de la pagination)
+        async function chargerParcellesZone(zoneId, annee = null) {
             try {
-                const response = await fetch(`${API_BASE}/zones/${zoneId}/parcelles/`);
-                if (response.ok) {
+                let toutesParcelles = [];
+                let url = `${API_BASE}/zones/${zoneId}/parcelles/`;
+                if (annee) {
+                    url += `?annee=${annee}`;
+                }
+                // Augmenter la taille de page pour récupérer plus de parcelles
+                url += (annee ? '&' : '?') + 'page_size=1000';
+                
+                let page = 1;
+                let hasMore = true;
+                
+                console.log(`📥 Chargement des parcelles pour la zone ${zoneId}${annee ? `, année ${annee}` : ''}...`);
+                
+                while (hasMore) {
+                    const pageUrl = url.includes('?') ? `${url}&page=${page}` : `${url}?page=${page}`;
+                    const response = await fetch(pageUrl);
+                    
+                    if (!response.ok) {
+                        console.error(`Erreur HTTP ${response.status} lors du chargement de la page ${page}`);
+                        break;
+                    }
+                    
                     const data = await response.json();
-                    if (data.parcelles && data.parcelles.length > 0) {
-                        afficherParcelles(data.parcelles);
+                    const parcellesPage = data.parcelles || [];
+                    
+                    if (parcellesPage.length > 0) {
+                        toutesParcelles = toutesParcelles.concat(parcellesPage);
+                        console.log(`  Page ${page}: ${parcellesPage.length} parcelle(s) chargée(s) (total: ${toutesParcelles.length})`);
+                    }
+                    
+                    // Vérifier s'il y a une page suivante
+                    hasMore = data.next !== null && data.next !== undefined;
+                    page++;
+                    
+                    // Limite de sécurité pour éviter les boucles infinies
+                    if (page > 100) {
+                        console.warn(`⚠️ Limite de 100 pages atteinte, arrêt du chargement`);
+                        break;
                     }
                 }
+                
+                console.log(`✅ Total: ${toutesParcelles.length} parcelle(s) chargée(s) pour la zone ${zoneId}`);
+                
+                if (toutesParcelles.length > 0) {
+                    afficherParcelles(toutesParcelles);
+                } else {
+                    console.warn(`⚠️ Aucune parcelle trouvée pour la zone ${zoneId}`);
+                }
+                
+                return toutesParcelles;
             } catch (error) {
                 console.error('Erreur lors du chargement des parcelles:', error);
+                return [];
             }
         }
         
@@ -3693,61 +4443,88 @@
                     });
                 }
                 
+                const zoneNom = zone.nom || 'Zone ' + zone.id;
+                const dateStr = zone.created_at ? new Date(zone.created_at).toLocaleDateString('fr-FR') : '-';
                 tr.innerHTML = `
-                    <td class="zone-id">${zone.id}</td>
-                    <td class="zone-nom">${zone.nom || `Zone ${zone.id}`}</td>
+                    <td class="zone-id">
+                        <span class="zone-expand-toggle" onclick="event.stopPropagation(); toggleZoneDetails(${zone.id})" id="expand-toggle-${zone.id}">▶</span>
+                        ${zone.id}
+                    </td>
+                    <td class="zone-nom">${zoneNom}</td>
                     <td class="zone-stats" id="analyses-count-${zone.id}">${analysesCount > 0 ? analysesCount : '-'}</td>
                     <td class="zone-stats" id="bandes-count-${zone.id}">${bandesCount > 0 ? bandesCount : '-'}</td>
-                    <td class="zone-stats">${new Date(zone.created_at).toLocaleDateString('fr-FR')}</td>
+                    <td class="zone-stats">${dateStr}</td>
                     <td class="zone-actions">
-                        <button class="btn btn-success" onclick="event.stopPropagation(); analyserZoneExistante(${zone.id})" style="padding: 0.2rem 0.4rem; font-size: 0.7rem;">Analyser</button>
-                        <button class="btn" onclick="event.stopPropagation(); afficherParcellesZone(${zone.id})" style="padding: 0.2rem 0.4rem; font-size: 0.7rem;">Parcelles</button>
-                        <button class="btn btn-danger" onclick="event.stopPropagation(); supprimerZone(${zone.id})" style="padding: 0.2rem 0.4rem; font-size: 0.7rem;">Supprimer</button>
-                        <button class="btn btn-success" onclick="event.stopPropagation(); reprendreAnalyseZone(${zone.id})" style="padding: 0.2rem 0.4rem; font-size: 0.7rem;">Reprendre</button>
+                        <button class="btn" onclick="event.stopPropagation(); toggleZoneDetails(${zone.id})" style="width: 50px; height: 20px; padding: 0; font-size: 0.65rem; margin: 0 0.05rem;" title="Voir les détails">📋</button>
+                        <button class="btn btn-success" onclick="event.stopPropagation(); analyserZoneExistante(${zone.id})" style="width: 50px; height: 20px; padding: 0; font-size: 0.65rem; margin: 0 0.05rem;" title="Analyser la zone">Anal.</button>
+                        <button class="btn" onclick="event.stopPropagation(); afficherParcellesZone(${zone.id})" style="width: 50px; height: 20px; padding: 0; font-size: 0.65rem; margin: 0 0.05rem;" title="Afficher les parcelles">Parc.</button>
+                        <button class="btn btn-success" onclick="event.stopPropagation(); reprendreAnalyseZone(${zone.id})" style="width: 50px; height: 20px; padding: 0; font-size: 0.65rem; margin: 0 0.05rem;" title="Reprendre l'analyse">Repr.</button>
+                        <button class="btn btn-danger" onclick="event.stopPropagation(); supprimerZone(${zone.id})" style="width: 50px; height: 20px; padding: 0; font-size: 0.65rem; margin: 0 0.05rem;" title="Supprimer la zone">✕</button>
                     </td>
                 `;
                 
-                // Gestionnaire de clic sur la ligne (sauf boutons)
-                tr.addEventListener('click', (e) => {
-                    if (e.target.tagName === 'BUTTON') return;
+                // Ligne expandable pour les détails
+                const detailsRow = document.createElement('tr');
+                detailsRow.className = 'zone-details-row';
+                detailsRow.setAttribute('data-zone-details-id', zone.id);
+                detailsRow.id = `zone-details-${zone.id}`;
+                const detailsCell = document.createElement('td');
+                detailsCell.className = 'zone-details-cell';
+                detailsCell.colSpan = 6;
+                detailsCell.id = `zone-details-content-${zone.id}`;
+                detailsCell.innerHTML = '<div class="zone-details-content"><p style="color: #6c757d; font-size: 0.75rem; text-align: center; padding: 0.5rem;">Chargement des analyses...</p></div>';
+                detailsRow.appendChild(detailsCell);
+                
+                // Gestionnaire de clic sur la ligne (sauf boutons et toggle)
+                tr.addEventListener('click', async (e) => {
+                    if (e.target.tagName === 'BUTTON' || e.target.classList.contains('zone-expand-toggle')) return;
                     
                     // Retirer la classe active des autres lignes
-                    tbody.querySelectorAll('tr').forEach(row => row.classList.remove('active'));
+                    tbody.querySelectorAll('tr[data-zone-id]').forEach(row => row.classList.remove('active'));
                     tr.classList.add('active');
                     
-                    // Afficher les tuiles pour cette zone
-                    afficherTuilesZone(zone.id);
+                    // Attendre que la carte soit prête avant d'afficher les tuiles
+                    waitForMap(() => {
+                        // Afficher les tuiles pour cette zone
+                        afficherTuilesZone(zone.id);
+                    });
+                    
+                    // Charger et afficher les analyses détaillées dans le panneau
+                    await afficherAnalysesZone(zone.id);
                     
                     // Centrer la carte sur la zone avec Mapbox
-                    if (zone.geometry && zone.geometry.coordinates) {
-                        try {
-                            const coords = zone.geometry.coordinates[0];
-                            const lons = coords.map(c => c[0]);
-                            const lats = coords.map(c => c[1]);
-                            const bounds = [
-                                [Math.min(...lons), Math.min(...lats)],
-                                [Math.max(...lons), Math.max(...lats)]
-                            ];
-                            
-                            map.fitBounds(bounds, { padding: 50, maxZoom: 15 });
-                            
-                            // Mettre à jour la source zones si elle existe
-                            if (map.getSource('zones-source')) {
-                                map.getSource('zones-source').setData({
-                                    type: 'FeatureCollection',
-                                    features: [{
-                                        type: 'Feature',
-                                        geometry: zone.geometry
-                                    }]
-                                });
+                    waitForMap(() => {
+                        if (zone.geometry && zone.geometry.coordinates) {
+                            try {
+                                const coords = zone.geometry.coordinates[0];
+                                const lons = coords.map(c => c[0]);
+                                const lats = coords.map(c => c[1]);
+                                const bounds = [
+                                    [Math.min(...lons), Math.min(...lats)],
+                                    [Math.max(...lons), Math.max(...lats)]
+                                ];
+                                
+                                map.fitBounds(bounds, { padding: 50, maxZoom: 15 });
+                                
+                                // Mettre à jour la source zones si elle existe
+                                if (map.getSource('zones-source')) {
+                                    map.getSource('zones-source').setData({
+                                        type: 'FeatureCollection',
+                                        features: [{
+                                            type: 'Feature',
+                                            geometry: zone.geometry
+                                        }]
+                                    });
+                                }
+                            } catch (error) {
+                                console.error('Erreur lors du centrage sur la zone:', error);
                             }
-                        } catch (error) {
-                            console.error('Erreur lors du centrage sur la zone:', error);
                         }
-                    }
+                    });
                 });
                 
                 tbody.appendChild(tr);
+                tbody.appendChild(detailsRow);
             });
             
             table.appendChild(tbody);
@@ -3875,12 +4652,18 @@
         
         // Afficher les parcelles d'une zone existante
         async function afficherParcellesZone(zoneId) {
-            await chargerParcellesZone(zoneId);
+            await chargerParcellesZone(zoneId, null);  // Charger toutes les années
         }
         
         // Effacer la carte
         function clearMap() {
-            drawnItems.clearLayers();
+            if (!map) return;
+            
+            // Supprimer la zone dessinée avec MapboxDraw
+            if (mapDraw) {
+                mapDraw.deleteAll();
+            }
+            
             // Supprimer aussi les parcelles
             masquerParcelles();
             // Supprimer aussi les bandes
@@ -3894,6 +4677,23 @@
         document.getElementById('save-zone-btn').addEventListener('click', saveZone);
         document.getElementById('clear-btn').addEventListener('click', clearMap);
         document.getElementById('timeline-all-btn').addEventListener('click', afficherToutesAnnees);
+        
+        // Gestionnaire pour le toggle du panneau d'analyses (utiliser délégation d'événements)
+        document.addEventListener('click', function(e) {
+            if (e.target.closest('#zone-analyses-header')) {
+                const header = document.getElementById('zone-analyses-header');
+                const content = document.getElementById('zone-analyses-content');
+                if (content && header) {
+                    if (header.classList.contains('expanded')) {
+                        header.classList.remove('expanded');
+                        content.classList.remove('expanded');
+                    } else {
+                        header.classList.add('expanded');
+                        content.classList.add('expanded');
+                    }
+                }
+            }
+        });
         document.getElementById('timeline-clear-btn').addEventListener('click', masquerParcelles);
         const refreshStatsBtn = document.getElementById('btn-refresh-stats');
         const predireBatchBtn = document.getElementById('btn-predire-batch');
@@ -3952,9 +4752,10 @@
             afficherBandesSurCarte([analyse]);
             
             // Ajuster la vue pour afficher toutes les bandes
-            if (bandesLayers.length > 0) {
-                const group = new L.featureGroup(bandesLayers);
-                map.fitBounds(group.getBounds().pad(0.1));
+            // Les bandes sont maintenant gérées comme sources/layers Mapbox
+            // Le fitBounds sera géré par afficherBandesSurCarte si nécessaire
+            if (!map) {
+                console.warn('La carte n\'est pas initialisée');
             }
         }
         
@@ -3972,6 +4773,106 @@
                 } else {
                     header.classList.add('expanded');
                     content.classList.add('expanded');
+                }
+            }
+        }
+        
+        // Toggle les détails d'une zone dans le tableau
+        async function toggleZoneDetails(zoneId) {
+            const detailsRow = document.getElementById(`zone-details-${zoneId}`);
+            const toggleIcon = document.getElementById(`expand-toggle-${zoneId}`);
+            const detailsContent = document.getElementById(`zone-details-content-${zoneId}`);
+            
+            if (!detailsRow || !toggleIcon) return;
+            
+            const isExpanded = detailsRow.classList.contains('expanded');
+            
+            if (isExpanded) {
+                // Fermer
+                detailsRow.classList.remove('expanded');
+                toggleIcon.textContent = '▶';
+            } else {
+                // Ouvrir et charger les analyses
+                detailsRow.classList.add('expanded');
+                toggleIcon.textContent = '▼';
+                
+                // Charger les analyses si nécessaire
+                const zone = zones.find(z => z.id === zoneId);
+                if (zone) {
+                    let analyses = zone.analyses_parcelles || [];
+                    if (analyses.length === 0) {
+                        analyses = await loadAnalysesForZone(zoneId, true);
+                    }
+                    
+                    // Générer le HTML des analyses
+                    if (detailsContent) {
+                        if (analyses.length === 0) {
+                            detailsContent.innerHTML = '<div class="zone-details-content"><p style="color: #6c757d; font-size: 0.75rem; text-align: center; padding: 1rem;">Aucune analyse disponible</p></div>';
+                        } else {
+                            detailsContent.innerHTML = '<div class="zone-details-content">' + analyses.map(a => `
+                                <div class="analyse-item" id="analyse-item-${a.id}" style="margin-bottom: 0.5rem;">
+                                    <h4 style="font-size: 0.8rem; margin-bottom: 0.2rem;">
+                                        ${a.annee} - Parcelle ${a.parcelle ? a.parcelle.code_parcelle : 'N/A'}: 
+                                        ${a.donnees_sentinel && a.donnees_sentinel.prediction_ml ? 
+                                            `<span style="color: #27ae60; font-weight: bold;">[ML] ${getLibelleLisible(a.libelle_culture, a.code_culture) || 'Non identifié'}</span>` :
+                                            `${getLibelleLisible(a.libelle_culture, a.code_culture) || 'Non identifié'}`}
+                                        ${a.parcelle && a.parcelle.libelle_culture ? 
+                                            `<span style="color: #95a5a6; font-size: 0.85em;"> (RPG: ${getLibelleLisible(a.parcelle.libelle_culture, a.parcelle.code_culture)})</span>` : 
+                                            ''}
+                                        <span id="prediction-ml-analyse-${a.id}" style="margin-left: 10px;"></span>
+                                    </h4>
+                                    ${a.donnees_sentinel && a.donnees_sentinel.prediction_ml_result && a.donnees_sentinel.prediction_ml_result.label_rpg ? 
+                                        `<p style="font-size: 0.7rem; color: #7f8c8d; margin: 0.1rem 0;">
+                                            Comparaison: ML=${getLibelleLisible(a.donnees_sentinel.prediction_ml_result.culture, a.code_culture)} 
+                                            vs RPG=${getLibelleLisible(a.donnees_sentinel.prediction_ml_result.label_rpg, a.parcelle ? a.parcelle.code_culture : '')}
+                                            ${a.donnees_sentinel.prediction_ml_result.culture === a.donnees_sentinel.prediction_ml_result.label_rpg ? 
+                                                ' <span style="color: #27ae60;">✓ Identique</span>' : 
+                                                ' <span style="color: #e74c3c;">✗ Différent</span>'}
+                                        </p>` : ''}
+                                    ${a.confiance ? `<p style="font-size: 0.7rem; color: #6c757d; margin: 0.1rem 0;">Confiance: ${(a.confiance * 100).toFixed(1)}%</p>` : ''}
+                                    ${a.donnees_sentinel && a.donnees_sentinel.probabilites && Object.keys(a.donnees_sentinel.probabilites).length > 0 ? `
+                                        <details style="margin-top: 5px;" open>
+                                            <summary style="cursor: pointer; color: #3498db; font-size: 0.7rem; user-select: none;">📊 Probabilités ML (${Object.keys(a.donnees_sentinel.probabilites).length})</summary>
+                                            <ul style="margin: 5px 0; padding-left: 20px; font-size: 0.65rem; max-height: 150px; overflow-y: auto; list-style-type: disc;">
+                                                ${Object.entries(a.donnees_sentinel.probabilites)
+                                                    .filter(([label, prob]) => prob != null && !isNaN(prob))
+                                                    .map(([label, prob]) => ({ 
+                                                        label, 
+                                                        prob: typeof prob === 'number' ? (prob * 100).toFixed(1) : parseFloat(prob).toFixed(1)
+                                                    }))
+                                                    .sort((a, b) => parseFloat(b.prob) - parseFloat(a.prob))
+                                                    .map(({ label, prob }) => {
+                                                        const isPredicted = label === a.libelle_culture || label === a.donnees_sentinel?.prediction_ml_result?.culture;
+                                                        const color = isPredicted ? '#27ae60' : '#7f8c8d';
+                                                        const weight = isPredicted ? 'bold' : 'normal';
+                                                        return `<li style="color: ${color}; font-weight: ${weight}; margin: 2px 0;">${getLibelleLisible(label, label)}: <strong>${prob}%</strong></li>`;
+                                                    }).join('')}
+                                            </ul>
+                                        </details>
+                                    ` : ''}
+                                    ${a.bandes && a.bandes.length > 0 ? `
+                                        <p style="font-size: 0.65rem; color: #6c757d; margin: 0.1rem 0;">
+                                            ${a.bandes.length} bande(s)
+                                            ${a.parcelle ? `
+                                                <button class="btn" onclick="predireCultureMLAnalyse(${a.id}, '${a.parcelle.code_parcelle}', ${a.annee})" 
+                                                        style="margin-left: 10px; padding: 0.15rem 0.3rem; font-size: 0.65rem;"
+                                                        id="btn-predire-analyse-${a.id}">
+                                                    🔮 Prédire ML
+                                                </button>
+                                            ` : ''}
+                                        </p>
+                                    ` : ''}
+                                </div>
+                            `).join('') + '</div>';
+                            
+                            // Restaurer les prédictions ML
+                            requestAnimationFrame(() => {
+                                setTimeout(() => {
+                                    restorePredictions();
+                                }, 200);
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -4095,22 +4996,54 @@
         
         // Attendre que MapboxDraw soit chargé avant d'initialiser la carte
         function waitForMapboxDraw() {
-            if (typeof MapboxDraw !== 'undefined' && typeof mapboxgl !== 'undefined') {
-                initMap();
-            } else {
-                setTimeout(waitForMapboxDraw, 50);
+            const maxAttempts = 200; // Maximum 10 secondes (200 * 50ms)
+            let attempts = 0;
+            
+            function checkMapbox() {
+                attempts++;
+                if (attempts % 20 === 0 || attempts === 1) { // Log toutes les 20 tentatives + la première
+                    console.log(`[waitForMapboxDraw] Tentative ${attempts}/${maxAttempts} - MapboxDraw:`, typeof MapboxDraw, 'mapboxgl:', typeof mapboxgl);
+                }
+                
+                if (typeof mapboxgl !== 'undefined') {
+                    console.log('[waitForMapboxDraw] mapboxgl chargé!');
+                    if (typeof MapboxDraw !== 'undefined') {
+                        console.log('[waitForMapboxDraw] MapboxDraw chargé! Initialisation de la carte...');
+                        initMap();
+                    } else {
+                        console.warn('[waitForMapboxDraw] MapboxDraw pas encore chargé, initialisation de la carte sans MapboxDraw...');
+                        initMap();
+                    }
+                } else if (attempts < maxAttempts) {
+                    setTimeout(checkMapbox, 50);
+                } else {
+                    console.error('[waitForMapboxDraw] Timeout: Mapbox n\'a pas pu être chargé après', maxAttempts, 'tentatives');
+                    console.error('[waitForMapboxDraw] Vérifiez que les scripts Mapbox sont bien chargés dans le HTML');
+                    console.error('[waitForMapboxDraw] Vérifiez la console pour les erreurs de chargement de scripts');
+                }
             }
+            
+            checkMapbox();
         }
-        waitForMapboxDraw();
+        
+        // Attendre que le DOM soit chargé avant d'initialiser
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', () => {
+                console.log('[waitForMapboxDraw] DOM chargé, attente des scripts Mapbox...');
+                setTimeout(waitForMapboxDraw, 200);
+            });
+        } else {
+            // Attendre un peu pour que les scripts se chargent
+            console.log('[waitForMapboxDraw] DOM déjà chargé, attente des scripts Mapbox...');
+            setTimeout(waitForMapboxDraw, 200);
+        }
         
         moveMlPanelsToTab();
-        // Charger les codes cultures officiels puis les zones
-        chargerCodesCulturesOfficiels().finally(() => {
-            loadZones().then(() => {
-                restorePredictions();
-                // Charger aussi les stats ML au démarrage
-                fetchPredictionStats();
-            });
+        // Charger les zones
+        loadZones().then(() => {
+            restorePredictions();
+            // Charger aussi les stats ML au démarrage
+            fetchPredictionStats();
         });
     </script>
     {% django_browser_reload_script %}
