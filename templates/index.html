@@ -624,22 +624,24 @@
         
         .analyse-item {
             background: #fff;
-            padding: 0.5rem;
-            margin-bottom: 0.4rem;
-            border-radius: 4px;
+            padding: 0.3rem 0.4rem;
+            margin-bottom: 0.2rem;
+            border-radius: 3px;
             border-left: 3px solid #3498db;
         }
         
         .analyse-item h4 {
-            font-size: 0.8rem;
+            font-size: 0.75rem;
             color: #2c3e50;
-            margin-bottom: 0.2rem;
+            margin-bottom: 0.1rem;
+            line-height: 1.3;
         }
         
         .analyse-item p {
-            font-size: 0.75rem;
+            font-size: 0.7rem;
             color: #6c757d;
-            margin: 0.1rem 0;
+            margin: 0.05rem 0;
+            line-height: 1.2;
         }
         
         .tuiles-container {
@@ -806,12 +808,33 @@
                     <option value="SCL">SCL - Scene classification</option>
                 </select>
             </div>
-            <div class="date-inline" id="date-carousel-container" style="display: none; align-items:center; gap:0.35rem;">
+            <div class="date-inline" id="date-carousel-container" style="display: none; align-items:center; gap:0.35rem; position: relative;">
                 <button class="btn btn-sm" id="date-prev" style="padding: 0.2rem 0.45rem; font-size: 0.8rem; height:28px;">‹</button>
-                <div class="date-carousel-content" id="date-carousel-content" style="display:flex; align-items:center; justify-content:center; padding: 0.35rem 0.6rem; background: #f8f9fa; border-radius: 4px; min-width: 180px; height:28px; border:1px solid #e1e5e9;">
+                <div class="date-carousel-content" id="date-carousel-content" style="display:flex; align-items:center; justify-content:center; padding: 0.35rem 0.6rem; background: #f8f9fa; border-radius: 4px; min-width: 180px; height:28px; border:1px solid #e1e5e9; cursor: pointer;" onclick="toggleDateCalendar()">
                     <span id="date-carousel-text" style="font-weight: 600; color: #2c3e50; font-size:0.85rem;">Aucune date disponible</span>
                 </div>
                 <button class="btn btn-sm" id="date-next" style="padding: 0.2rem 0.45rem; font-size: 0.8rem; height:28px;">›</button>
+                
+                <!-- Calendrier de sélection de date -->
+                <div id="date-calendar-popup" style="display: none; position: absolute; top: 100%; left: 0; margin-top: 0.5rem; background: white; border: 1px solid #ddd; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 1000; padding: 1rem; min-width: 300px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                        <button class="btn btn-sm" id="calendar-prev-month" style="padding: 0.3rem 0.6rem;">‹</button>
+                        <h4 id="calendar-month-year" style="margin: 0; font-size: 1rem; font-weight: 600;">Mois Année</h4>
+                        <button class="btn btn-sm" id="calendar-next-month" style="padding: 0.3rem 0.6rem;">›</button>
+            </div>
+                    <div id="calendar-weekdays" style="display: grid; grid-template-columns: repeat(7, 1fr); gap: 0.25rem; margin-bottom: 0.5rem; font-size: 0.75rem; font-weight: 600; color: #6c757d;">
+                        <div style="text-align: center;">Lun</div>
+                        <div style="text-align: center;">Mar</div>
+                        <div style="text-align: center;">Mer</div>
+                        <div style="text-align: center;">Jeu</div>
+                        <div style="text-align: center;">Ven</div>
+                        <div style="text-align: center;">Sam</div>
+                        <div style="text-align: center;">Dim</div>
+                    </div>
+                    <div id="calendar-days" style="display: grid; grid-template-columns: repeat(7, 1fr); gap: 0.25rem;">
+                        <!-- Les jours seront générés dynamiquement -->
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -896,7 +919,7 @@
                                 <h4 id="zone-analyses-title" style="font-size: 0.85rem; margin: 0;">Analyses de la zone</h4>
                                 <span class="analyses-toggle">▼</span>
                             </div>
-                            <div class="analyses-content expanded" id="zone-analyses-content" style="max-height: 400px; overflow-y: auto; padding: 0.5rem;">
+                            <div class="analyses-content expanded" id="zone-analyses-content" style="max-height: 400px; overflow-y: auto; padding: 0.3rem;">
                                 <p style="color: #6c757d; font-size: 0.75rem; text-align: center; padding: 1rem;">Cliquez sur une zone pour voir ses analyses</p>
                             </div>
                         </div>
@@ -1754,6 +1777,118 @@
         }
         
         // Prédire la culture avec le modèle ML pour une analyse
+        // Charger les bandes d'une analyse et vérifier si on peut faire ML
+        async function chargerBandesEtVerifierML(analyseId, codeParcelle, annee) {
+            const btnId = `btn-predire-analyse-${analyseId}`;
+            const btn = document.getElementById(btnId);
+            const analyseItem = document.getElementById(`analyse-item-${analyseId}`);
+            
+            if (!btn || !analyseItem) {
+                console.error('Éléments non trouvés pour charger les bandes', {btnId, analyseId});
+                return;
+            }
+            
+            // Désactiver le bouton et afficher un loader
+            btn.disabled = true;
+            btn.textContent = '⏳ Chargement...';
+            
+            try {
+                // Charger les bandes
+                const bandes = await loadBandesForAnalyse(analyseId);
+                
+                // Trouver l'analyse dans les zones chargées et mettre à jour
+                for (const zone of zones) {
+                    if (zone.analyses_parcelles) {
+                        const analyse = zone.analyses_parcelles.find(a => a.id === analyseId);
+                        if (analyse) {
+                            analyse.bandes = bandes;
+                            break;
+                        }
+                    }
+                }
+                
+                // Mettre à jour le cache si l'analyse est dans le cache
+                for (const [zoneId, analyses] of analysesCache.entries()) {
+                    const analyse = analyses.find(a => a.id === analyseId);
+                    if (analyse) {
+                        analyse.bandes = bandes;
+                        break;
+                    }
+                }
+                
+                // Mettre à jour l'affichage de cette analyse
+                const bandesCount = bandes.length;
+                const hasEnoughBandes = bandesCount >= 3;
+                
+                // Mettre à jour le texte du bouton et son état
+                if (hasEnoughBandes) {
+                    btn.disabled = false;
+                    btn.textContent = '🔮 Prédire ML';
+                    btn.onclick = () => predireCultureMLAnalyse(analyseId, codeParcelle, annee);
+                    btn.removeAttribute('title');
+                    btn.style.opacity = '1';
+                    btn.style.cursor = 'pointer';
+                } else {
+                    btn.disabled = true;
+                    btn.textContent = '🔮 Prédire ML';
+                    btn.title = `Minimum 3 bandes requises (actuellement: ${bandesCount})`;
+                    btn.style.opacity = '0.5';
+                    btn.style.cursor = 'not-allowed';
+                }
+                
+                // Mettre à jour l'affichage du nombre de bandes
+                const bandesInfo = analyseItem.querySelector('p[style*="📷"]');
+                if (bandesInfo) {
+                    if (bandesCount > 0) {
+                        bandesInfo.innerHTML = `📷 ${bandesCount} bande(s)${hasEnoughBandes ? '' : ' <span style="color: #e74c3c;">(minimum 3 requis)</span>'}`;
+                        bandesInfo.style.color = '#6c757d';
+                    } else {
+                        bandesInfo.innerHTML = '⚠️ Aucune bande (minimum 3 requises pour ML)';
+                        bandesInfo.style.color = '#e74c3c';
+                    }
+                }
+                
+                // Mettre à jour les statistiques de la zone si nécessaire
+                const zoneId = zones.find(z => z.analyses_parcelles && z.analyses_parcelles.find(a => a.id === analyseId))?.id;
+                if (zoneId) {
+                    // Recalculer les statistiques de la zone
+                    const zone = zones.find(z => z.id === zoneId);
+                    if (zone && zone.analyses_parcelles) {
+                        let totalBandes = 0;
+                        zone.analyses_parcelles.forEach(a => {
+                            if (a.bandes && Array.isArray(a.bandes)) {
+                                totalBandes += a.bandes.length;
+                            }
+                        });
+                        // Mettre à jour l'affichage dans le panneau si ouvert
+                        const titleEl = document.getElementById('zone-analyses-title');
+                        if (titleEl) {
+                            const statsMatch = titleEl.innerHTML.match(/📷 (\d+) bande\(s\)/);
+                            if (statsMatch) {
+                                titleEl.innerHTML = titleEl.innerHTML.replace(/📷 \d+ bande\(s\)/, `📷 ${totalBandes} bande(s)`);
+                            }
+                        }
+                        // Mettre à jour le compteur dans le tableau
+                        const bandesCountEl = document.getElementById(`bandes-count-${zoneId}`);
+                        if (bandesCountEl) {
+                            bandesCountEl.textContent = totalBandes > 0 ? totalBandes : '-';
+                        }
+                    }
+                }
+                
+                // Si on a assez de bandes, lancer directement la prédiction
+                if (hasEnoughBandes) {
+                    await predireCultureMLAnalyse(analyseId, codeParcelle, annee);
+                }
+                
+            } catch (error) {
+                console.error(`[chargerBandesEtVerifierML] Erreur lors du chargement des bandes:`, error);
+                btn.disabled = false;
+                btn.textContent = '🔮 Prédire ML';
+                alert('Erreur lors du chargement des bandes: ' + error.message);
+            }
+        }
+        
         async function predireCultureMLAnalyse(analyseId, codeParcelle, annee) {
             // Vérifier que l'ID est valide
             if (!analyseId || analyseId === 'undefined' || analyseId === 'null') {
@@ -1769,6 +1904,29 @@
             
             if (!btn || !resultSpan) {
                 console.error('Éléments non trouvés pour la prédiction', {btnId, resultId, analyseId});
+                return;
+            }
+            
+            // Vérifier si les bandes sont déjà chargées
+            let analyse = null;
+            for (const zone of zones) {
+                if (zone.analyses_parcelles) {
+                    analyse = zone.analyses_parcelles.find(a => a.id === analyseId);
+                    if (analyse) break;
+                }
+            }
+            
+            // Si les bandes ne sont pas chargées, les charger d'abord
+            if (!analyse || analyse.bandes === null || analyse.bandes === undefined) {
+                console.log(`[predireCultureMLAnalyse] Les bandes ne sont pas chargées, chargement...`);
+                await chargerBandesEtVerifierML(analyseId, codeParcelle, annee);
+                return; // chargerBandesEtVerifierML lancera la prédiction si assez de bandes
+            }
+            
+            // Vérifier qu'on a assez de bandes
+            const bandesCount = analyse.bandes && Array.isArray(analyse.bandes) ? analyse.bandes.length : 0;
+            if (bandesCount < 3) {
+                alert(`L'analyse doit avoir au moins 3 bandes Sentinel pour la prédiction ML. Actuellement: ${bandesCount}`);
                 return;
             }
             
@@ -2247,8 +2405,11 @@
                     console.warn(`Erreur lors du chargement des parcelles pour la zone ${zone.id}:`, error);
                 }
                 
-                // Collecter les analyses avec bandes de la zone
+                // Charger les bandes pour toutes les analyses de la zone
                 if (zone.analyses_parcelles && zone.analyses_parcelles.length > 0) {
+                    await chargerBandesPourAnalyses(zone.analyses_parcelles, zone.id);
+                    
+                    // Collecter les analyses avec bandes de la zone
                     zone.analyses_parcelles.forEach(analyse => {
                         if (analyse.bandes && analyse.bandes.length > 0) {
                             toutesAnalysesAvecBandes.push(analyse);
@@ -2607,8 +2768,8 @@
                 });
             });
             
-            // Trier les dates
-            let toutesDates = Object.keys(bandesParDate).sort();
+            // Trier les dates par ordre décroissant (plus récentes en premier)
+            let toutesDates = Object.keys(bandesParDate).sort().reverse();
             
             // Filtrer les dates nuageuses si le filtre est activé
             if (filterCloudyDates) {
@@ -2617,14 +2778,17 @@
                 datesDisponibles = toutesDates;
             }
             
-            // Par défaut, se placer sur la date la plus récente (dernière date disponible)
-            // Lors du premier chargement, toujours aller à la dernière date
-            // Sinon, garder l'index actuel s'il est valide, sinon aller à la dernière date
-            if (premierChargementBandes && datesDisponibles.length > 0) {
-                dateSelectionneeIndex = datesDisponibles.length - 1;
-                premierChargementBandes = false;
-            } else if (dateSelectionneeIndex >= datesDisponibles.length || dateSelectionneeIndex < 0) {
-                dateSelectionneeIndex = datesDisponibles.length > 0 ? datesDisponibles.length - 1 : 0;
+            // Préserver la date sélectionnée si elle existe toujours dans les nouvelles dates disponibles
+            // Sinon, sélectionner la date la plus récente (index 0, car triées par ordre décroissant)
+            if (datesDisponibles.length > 0) {
+                const dateActuelleSelectionnee = datesDisponibles[dateSelectionneeIndex];
+                
+                // Si la date actuellement sélectionnée n'existe plus dans les nouvelles dates, sélectionner la plus récente
+                if (!dateActuelleSelectionnee || dateSelectionneeIndex >= datesDisponibles.length || dateSelectionneeIndex < 0) {
+                    // Les dates sont triées par ordre décroissant, donc la plus récente est à l'index 0
+                    dateSelectionneeIndex = 0;
+                }
+                // Sinon, garder l'index actuel (la date sélectionnée existe toujours)
             }
             
             // Mettre à jour le carrousel
@@ -2687,6 +2851,9 @@
                 text.innerHTML = dateText + (hasClouds ? ' <span style="color: #6c757d; font-size: 1.1em;" title="Date avec bandes nuageuses">☁️</span>' : '');
             }
             
+            // Mettre à jour le calendrier si visible
+            mettreAJourCalendrier();
+            
             if (info) {
                 const totalDates = Object.keys(bandesParDate).length;
                 const datesFiltrees = filterCloudyDates ? datesDisponibles.length : totalDates;
@@ -2706,6 +2873,130 @@
                 nextBtn.disabled = dateSelectionneeIndex === datesDisponibles.length - 1;
                 nextBtn.style.opacity = dateSelectionneeIndex === datesDisponibles.length - 1 ? '0.5' : '1';
                 nextBtn.style.cursor = dateSelectionneeIndex === datesDisponibles.length - 1 ? 'not-allowed' : 'pointer';
+            }
+        }
+        
+        // Variables pour le calendrier
+        let calendarCurrentMonth = new Date().getMonth();
+        let calendarCurrentYear = new Date().getFullYear();
+        let calendarVisible = false;
+        
+        // Fonction pour afficher/masquer le calendrier
+        function toggleDateCalendar() {
+            const popup = document.getElementById('date-calendar-popup');
+            if (!popup) return;
+            
+            calendarVisible = !calendarVisible;
+            popup.style.display = calendarVisible ? 'block' : 'none';
+            
+            if (calendarVisible) {
+                // S'assurer que le calendrier affiche le mois de la date sélectionnée
+                if (datesDisponibles.length > 0 && dateSelectionneeIndex >= 0 && dateSelectionneeIndex < datesDisponibles.length) {
+                    const dateSelectionnee = datesDisponibles[dateSelectionneeIndex];
+                    if (dateSelectionnee) {
+                        const dateObj = new Date(dateSelectionnee);
+                        calendarCurrentMonth = dateObj.getMonth();
+                        calendarCurrentYear = dateObj.getFullYear();
+                    }
+                }
+                mettreAJourCalendrier();
+            }
+        }
+        
+        // Fonction pour mettre à jour le calendrier
+        function mettreAJourCalendrier() {
+            const monthYearEl = document.getElementById('calendar-month-year');
+            const daysEl = document.getElementById('calendar-days');
+            
+            if (!monthYearEl || !daysEl) return;
+            
+            // Mettre à jour le titre du mois
+            const monthNames = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+                              'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+            monthYearEl.textContent = `${monthNames[calendarCurrentMonth]} ${calendarCurrentYear}`;
+            
+            // Créer un Set des dates disponibles pour un accès rapide
+            const datesSet = new Set(datesDisponibles);
+            
+            // Obtenir le premier jour du mois et le nombre de jours
+            const firstDay = new Date(calendarCurrentYear, calendarCurrentMonth, 1);
+            const lastDay = new Date(calendarCurrentYear, calendarCurrentMonth + 1, 0);
+            const daysInMonth = lastDay.getDate();
+            const startingDayOfWeek = (firstDay.getDay() + 6) % 7; // 0 = Lundi, 6 = Dimanche
+            
+            // Vider le conteneur
+            daysEl.innerHTML = '';
+            
+            // Ajouter les jours vides du début
+            for (let i = 0; i < startingDayOfWeek; i++) {
+                const emptyDay = document.createElement('div');
+                emptyDay.style.padding = '0.5rem';
+                daysEl.appendChild(emptyDay);
+            }
+            
+            // Ajouter les jours du mois
+            const dateSelectionnee = datesDisponibles.length > 0 && dateSelectionneeIndex >= 0 && dateSelectionneeIndex < datesDisponibles.length 
+                ? datesDisponibles[dateSelectionneeIndex] 
+                : null;
+            
+            for (let day = 1; day <= daysInMonth; day++) {
+                const dayEl = document.createElement('div');
+                dayEl.style.cssText = 'padding: 0.5rem; text-align: center; cursor: pointer; border-radius: 4px; transition: all 0.2s;';
+                
+                const dateStr = `${calendarCurrentYear}-${String(calendarCurrentMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                const isAvailable = datesSet.has(dateStr);
+                const isSelected = dateStr === dateSelectionnee;
+                
+                dayEl.textContent = day;
+                
+                // Style selon la disponibilité et la sélection
+                if (isSelected) {
+                    dayEl.style.background = '#007bff';
+                    dayEl.style.color = 'white';
+                    dayEl.style.fontWeight = 'bold';
+                } else if (isAvailable) {
+                    dayEl.style.background = '#e7f3ff';
+                    dayEl.style.color = '#0056b3';
+                    dayEl.style.fontWeight = '600';
+                } else {
+                    dayEl.style.color = '#6c757d';
+                    dayEl.style.cursor = 'not-allowed';
+                    dayEl.style.opacity = '0.5';
+                }
+                
+                // Ajouter l'événement de clic seulement si disponible
+                if (isAvailable) {
+                    dayEl.addEventListener('click', function() {
+                        // Trouver l'index de cette date
+                        const index = datesDisponibles.indexOf(dateStr);
+                        if (index !== -1) {
+                            dateSelectionneeIndex = index;
+                            mettreAJourCarrouselDates();
+                            mettreAJourCalendrier();
+                            
+                            // Recharger les tuiles si une zone est sélectionnée
+                            if (zoneSelectionneePourTuiles) {
+                                afficherTuilesZone(zoneSelectionneePourTuiles);
+                            } else {
+                                mettreAJourBandes();
+                            }
+                        }
+                    });
+                    
+                    dayEl.addEventListener('mouseenter', function() {
+                        if (!isSelected) {
+                            dayEl.style.background = '#cce7ff';
+                        }
+                    });
+                    
+                    dayEl.addEventListener('mouseleave', function() {
+                        if (!isSelected) {
+                            dayEl.style.background = isAvailable ? '#e7f3ff' : 'transparent';
+                        }
+                    });
+                }
+                
+                daysEl.appendChild(dayEl);
             }
         }
         
@@ -3553,12 +3844,31 @@
             mettreAJourStyleParcelles();
         }
         
-        // Charger les analyses d'une zone avec cache
+        // Charger les bandes d'une analyse à la demande
+        async function loadBandesForAnalyse(analyseId) {
+            try {
+                const response = await fetch(`${API_BASE}/analyses/${analyseId}/bandes/`);
+                if (!response.ok) {
+                    throw new Error(`Erreur HTTP: ${response.status}`);
+                }
+                
+                const data = await response.json();
+                return data.bandes || [];
+            } catch (error) {
+                console.error(`[loadBandesForAnalyse] Erreur lors du chargement des bandes pour l'analyse ${analyseId}:`, error);
+                return [];
+            }
+        }
+        
+        // Charger les analyses d'une zone avec cache (sans les bandes)
         async function loadAnalysesForZone(zoneId, useCache = true) {
             // Vérifier le cache
             if (useCache && analysesCache && analysesCache.has(zoneId)) {
                 console.log(`[Cache] Analyses récupérées depuis le cache pour la zone ${zoneId}`);
-                return analysesCache.get(zoneId);
+                const cachedAnalyses = analysesCache.get(zoneId);
+                // Charger les bandes si elles ne sont pas déjà chargées
+                await chargerBandesPourAnalyses(cachedAnalyses, zoneId);
+                return cachedAnalyses;
             }
             
             try {
@@ -3591,6 +3901,9 @@
                 
                 console.log(`[loadAnalysesForZone] ${allAnalyses.length} analyses chargées pour la zone ${zoneId}`);
                 
+                // Charger les bandes pour toutes les analyses
+                await chargerBandesPourAnalyses(allAnalyses, zoneId);
+                
                 // Mettre en cache
                 if (useCache && analysesCache) {
                     analysesCache.set(zoneId, allAnalyses);
@@ -3606,6 +3919,50 @@
             }
         }
         
+        // Charger les bandes pour toutes les analyses d'une zone en parallèle
+        async function chargerBandesPourAnalyses(analyses, zoneId) {
+            if (!analyses || analyses.length === 0) return;
+            
+            console.log(`[chargerBandesPourAnalyses] Chargement des bandes pour ${analyses.length} analyse(s) de la zone ${zoneId}...`);
+            
+            // Charger les bandes en parallèle pour toutes les analyses
+            const bandesPromises = analyses.map(async (analyse) => {
+                // Vérifier si les bandes sont déjà chargées
+                if (analyse.bandes !== null && analyse.bandes !== undefined && Array.isArray(analyse.bandes)) {
+                    return analyse;
+                }
+                
+                try {
+                    const bandes = await loadBandesForAnalyse(analyse.id);
+                    analyse.bandes = bandes;
+                    return analyse;
+                } catch (error) {
+                    console.error(`[chargerBandesPourAnalyses] Erreur lors du chargement des bandes pour l'analyse ${analyse.id}:`, error);
+                    analyse.bandes = [];
+                    return analyse;
+                }
+            });
+            
+            await Promise.all(bandesPromises);
+            
+            // Compter le total de bandes
+            const totalBandes = analyses.reduce((sum, a) => sum + (a.bandes && Array.isArray(a.bandes) ? a.bandes.length : 0), 0);
+            console.log(`[chargerBandesPourAnalyses] ${totalBandes} bande(s) chargée(s) pour la zone ${zoneId}`);
+            
+            // Mettre à jour les compteurs
+            updateZoneStats(zoneId, analyses);
+            
+            // Mettre à jour l'affichage si le panneau est ouvert
+            const panel = document.getElementById('zone-analyses-panel');
+            if (panel && panel.style.display !== 'none') {
+                const titleEl = document.getElementById('zone-analyses-title');
+                if (titleEl && titleEl.innerHTML.includes(`zone ${zoneId}`)) {
+                    // Rafraîchir l'affichage
+                    afficherAnalysesZone(zoneId);
+                }
+            }
+        }
+        
         // Mettre à jour les statistiques d'une zone dans le tableau
         function updateZoneStats(zoneId, analyses) {
             const analysesCountEl = document.getElementById(`analyses-count-${zoneId}`);
@@ -3617,13 +3974,14 @@
             }
             
             if (bandesCountEl && analyses) {
-                let bandesCount = 0;
+                // Compter les bandes chargées
+                let totalBandes = 0;
                 analyses.forEach(a => {
                     if (a.bandes && Array.isArray(a.bandes)) {
-                        bandesCount += a.bandes.length;
+                        totalBandes += a.bandes.length;
                     }
                 });
-                bandesCountEl.textContent = bandesCount > 0 ? bandesCount : '-';
+                bandesCountEl.textContent = totalBandes > 0 ? totalBandes : '-';
             }
         }
         
@@ -3642,72 +4000,122 @@
                 return;
             }
             
-            // Afficher le panneau
-            panel.style.display = 'block';
-            titleEl.textContent = `Analyses de la zone ${zone.nom || zoneId} (${zone.analyses_parcelles ? zone.analyses_parcelles.length : 0})`;
-            
             // Charger les analyses si nécessaire
             let analyses = zone.analyses_parcelles || [];
             if (analyses.length === 0) {
                 analyses = await loadAnalysesForZone(zoneId, true);
+            } else {
+                // Vérifier si les bandes sont chargées, sinon les charger
+                const needsBandes = analyses.some(a => a.bandes === null || a.bandes === undefined);
+                if (needsBandes) {
+                    await chargerBandesPourAnalyses(analyses, zoneId);
+                }
             }
+            
+            // Calculer les statistiques
+            const analysesCount = analyses.length;
+            let bandesCount = 0;
+            analyses.forEach(a => {
+                if (a.bandes && Array.isArray(a.bandes)) {
+                    bandesCount += a.bandes.length;
+                }
+            });
+            
+            // Afficher le panneau
+            panel.style.display = 'block';
+            titleEl.innerHTML = `
+                <span>Analyses de la zone ${zone.nom || zoneId}</span>
+                <div style="display: flex; gap: 0.5rem; align-items: center; margin-top: 0.25rem;">
+                    <span style="font-size: 0.7rem; color: #6c757d;">📊 ${analysesCount} analyse(s)</span>
+                    <span style="font-size: 0.7rem; color: #6c757d;">📷 ${bandesCount} bande(s)</span>
+                    <button class="btn btn-success" onclick="event.stopPropagation(); analyserZoneExistante(${zoneId})" 
+                            style="padding: 0.2rem 0.4rem; font-size: 0.7rem; margin-left: auto;">
+                        🔍 Analyser
+                    </button>
+                </div>
+            `;
             
             if (analyses.length === 0) {
                 contentEl.innerHTML = '<p style="color: #6c757d; font-size: 0.75rem; text-align: center; padding: 1rem;">Aucune analyse disponible</p>';
                 return;
             }
             
-            // Générer le HTML des analyses
+            // Générer le HTML des analyses (plus dense)
             contentEl.innerHTML = analyses.map(a => {
                 const libelleCulture = getLibelleLisible(a.libelle_culture, a.code_culture) || 'Non identifié';
                 const libelleML = a.donnees_sentinel && a.donnees_sentinel.prediction_ml ? 
                     '<span style="color: #27ae60; font-weight: bold;">[ML] ' + libelleCulture + '</span>' :
                     libelleCulture;
                 const libelleRPG = a.parcelle && a.parcelle.libelle_culture ? 
-                    ' <span style="color: #95a5a6; font-size: 0.85em;"> (RPG: ' + getLibelleLisible(a.parcelle.libelle_culture, a.parcelle.code_culture) + ')</span>' : 
+                    ' <span style="color: #95a5a6; font-size: 0.8em;"> (RPG: ' + getLibelleLisible(a.parcelle.libelle_culture, a.parcelle.code_culture) + ')</span>' : 
                     '';
+                
+                const codeParcelle = a.parcelle ? a.parcelle.code_parcelle : '';
+                // Vérifier si les bandes sont chargées (doit être un tableau, pas null/undefined)
+                const bandesLoaded = Array.isArray(a.bandes);
+                const bandesCount = bandesLoaded ? a.bandes.length : 0;
+                
+                let buttonHtml = '';
+                if (!bandesLoaded) {
+                    // Bouton pour charger les bandes et vérifier si on peut faire ML
+                    buttonHtml = '<button class="btn" onclick="chargerBandesEtVerifierML(' + a.id + ', \'' + codeParcelle + '\', ' + a.annee + ')" style="margin-left: 8px; padding: 0.1rem 0.25rem; font-size: 0.6rem;" id="btn-predire-analyse-' + a.id + '">🔮 Prédire ML</button>';
+                } else {
+                    const hasEnoughBandes = bandesCount >= 3;
+                    if (hasEnoughBandes) {
+                        buttonHtml = codeParcelle ? 
+                            '<button class="btn" onclick="predireCultureMLAnalyse(' + a.id + ', \'' + codeParcelle + '\', ' + a.annee + ')" style="margin-left: 8px; padding: 0.1rem 0.25rem; font-size: 0.6rem;" id="btn-predire-analyse-' + a.id + '">🔮 Prédire ML</button>' : 
+                            '<button class="btn" onclick="predireCultureMLAnalyse(' + a.id + ', \'\', ' + a.annee + ')" style="margin-left: 8px; padding: 0.1rem 0.25rem; font-size: 0.6rem;" id="btn-predire-analyse-' + a.id + '">🔮 Prédire ML</button>';
+                    } else {
+                        buttonHtml = '<button class="btn" disabled title="Minimum 3 bandes requises (actuellement: ' + bandesCount + ')" style="margin-left: 8px; padding: 0.1rem 0.25rem; font-size: 0.6rem; opacity: 0.5; cursor: not-allowed;" id="btn-predire-analyse-' + a.id + '">🔮 Prédire ML</button>';
+                    }
+                }
                 
                 return `
                 <div class="analyse-item" id="analyse-item-${a.id}">
-                    <h4 style="font-size: 0.8rem; margin-bottom: 0.2rem;">
-                        ${a.annee} - Parcelle ${a.parcelle ? a.parcelle.code_parcelle : 'N/A'}: ${libelleML}${libelleRPG}
-                        <span id="prediction-ml-analyse-${a.id}" style="margin-left: 10px;"></span>
-                    </h4>
-                    ${(() => {
-                        if (!a.donnees_sentinel || !a.donnees_sentinel.prediction_ml_result || !a.donnees_sentinel.prediction_ml_result.label_rpg) return '';
-                        const mlLibelle = getLibelleLisible(a.donnees_sentinel.prediction_ml_result.culture, a.code_culture);
-                        const rpgLibelle = getLibelleLisible(a.donnees_sentinel.prediction_ml_result.label_rpg, a.parcelle ? a.parcelle.code_culture : '');
-                        const isIdentique = a.donnees_sentinel.prediction_ml_result.culture === a.donnees_sentinel.prediction_ml_result.label_rpg;
-                        const statusHtml = isIdentique ? 
-                            ' <span style="color: #27ae60;">✓ Identique</span>' : 
-                            ' <span style="color: #e74c3c;">✗ Différent</span>';
-                        return '<p style="font-size: 0.7rem; color: #7f8c8d; margin: 0.1rem 0;">Comparaison: ML=' + mlLibelle + ' vs RPG=' + rpgLibelle + statusHtml + '</p>';
-                    })()}
-                    ${a.confiance ? '<p style="font-size: 0.7rem; color: #6c757d; margin: 0.1rem 0;">Confiance: ' + (a.confiance * 100).toFixed(1) + '%</p>' : ''}
-                    ${(() => {
-                        if (!a.donnees_sentinel || !a.donnees_sentinel.probabilites || Object.keys(a.donnees_sentinel.probabilites).length === 0) return '';
-                        const probEntries = Object.entries(a.donnees_sentinel.probabilites)
-                            .filter(([label, prob]) => prob != null && !isNaN(prob))
-                            .map(([label, prob]) => ({ 
-                                label, 
-                                prob: typeof prob === 'number' ? (prob * 100).toFixed(1) : parseFloat(prob).toFixed(1)
-                            }))
-                            .sort((a, b) => parseFloat(b.prob) - parseFloat(a.prob));
-                        const probListItems = probEntries.map(({ label, prob }) => {
-                            const isPredicted = label === a.libelle_culture || label === (a.donnees_sentinel && a.donnees_sentinel.prediction_ml_result && a.donnees_sentinel.prediction_ml_result.culture);
-                            const color = isPredicted ? '#27ae60' : '#7f8c8d';
-                            const weight = isPredicted ? 'bold' : 'normal';
-                            return '<li style="color: ' + color + '; font-weight: ' + weight + '; margin: 2px 0;">' + getLibelleLisible(label, label) + ': <strong>' + prob + '%</strong></li>';
-                        }).join('');
-                        return '<details style="margin-top: 5px;" open><summary style="cursor: pointer; color: #3498db; font-size: 0.7rem; user-select: none;">📊 Probabilités ML (' + Object.keys(a.donnees_sentinel.probabilites).length + ')</summary><ul style="margin: 5px 0; padding-left: 20px; font-size: 0.65rem; max-height: 150px; overflow-y: auto; list-style-type: disc;">' + probListItems + '</ul></details>';
-                    })()}
-                    ${(() => {
-                        if (!a.bandes || a.bandes.length === 0) return '';
-                        const buttonHtml = a.parcelle ? 
-                            '<button class="btn" onclick="predireCultureMLAnalyse(' + a.id + ', \'' + a.parcelle.code_parcelle + '\', ' + a.annee + ')" style="margin-left: 10px; padding: 0.15rem 0.3rem; font-size: 0.65rem;" id="btn-predire-analyse-' + a.id + '">🔮 Prédire ML</button>' : 
-                            '';
-                        return '<p style="font-size: 0.65rem; color: #6c757d; margin: 0.1rem 0;">' + a.bandes.length + ' bande(s)' + buttonHtml + '</p>';
-                    })()}
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                        <div style="flex: 1;">
+                            <h4 style="font-size: 0.75rem; margin-bottom: 0.1rem; line-height: 1.3;">
+                                ${a.annee} - Parcelle ${codeParcelle || 'N/A'}: ${libelleML}${libelleRPG}
+                                <span id="prediction-ml-analyse-${a.id}" style="margin-left: 10px;"></span>
+                            </h4>
+                            ${(() => {
+                                if (!a.donnees_sentinel || !a.donnees_sentinel.prediction_ml_result || !a.donnees_sentinel.prediction_ml_result.label_rpg) return '';
+                                const mlLibelle = getLibelleLisible(a.donnees_sentinel.prediction_ml_result.culture, a.code_culture);
+                                const rpgLibelle = getLibelleLisible(a.donnees_sentinel.prediction_ml_result.label_rpg, a.parcelle ? a.parcelle.code_culture : '');
+                                const isIdentique = a.donnees_sentinel.prediction_ml_result.culture === a.donnees_sentinel.prediction_ml_result.label_rpg;
+                                const statusHtml = isIdentique ? 
+                                    ' <span style="color: #27ae60;">✓ Identique</span>' : 
+                                    ' <span style="color: #e74c3c;">✗ Différent</span>';
+                                return '<p style="font-size: 0.65rem; color: #7f8c8d; margin: 0.05rem 0; line-height: 1.2;">Comparaison: ML=' + mlLibelle + ' vs RPG=' + rpgLibelle + statusHtml + '</p>';
+                            })()}
+                            ${a.confiance ? '<p style="font-size: 0.65rem; color: #6c757d; margin: 0.05rem 0; line-height: 1.2;">Confiance: ' + (a.confiance * 100).toFixed(1) + '%</p>' : ''}
+                            ${(() => {
+                                if (!a.donnees_sentinel || !a.donnees_sentinel.probabilites || Object.keys(a.donnees_sentinel.probabilites).length === 0) return '';
+                                const probEntries = Object.entries(a.donnees_sentinel.probabilites)
+                                    .filter(([label, prob]) => prob != null && !isNaN(prob))
+                                    .map(([label, prob]) => ({ 
+                                        label, 
+                                        prob: typeof prob === 'number' ? (prob * 100).toFixed(1) : parseFloat(prob).toFixed(1)
+                                    }))
+                                    .sort((a, b) => parseFloat(b.prob) - parseFloat(a.prob));
+                                const probListItems = probEntries.map(({ label, prob }) => {
+                                    const isPredicted = label === a.libelle_culture || label === (a.donnees_sentinel && a.donnees_sentinel.prediction_ml_result && a.donnees_sentinel.prediction_ml_result.culture);
+                                    const color = isPredicted ? '#27ae60' : '#7f8c8d';
+                                    const weight = isPredicted ? 'bold' : 'normal';
+                                    return '<li style="color: ' + color + '; font-weight: ' + weight + '; margin: 1px 0; line-height: 1.2;">' + getLibelleLisible(label, label) + ': <strong>' + prob + '%</strong></li>';
+                                }).join('');
+                                return '<details style="margin-top: 3px;"><summary style="cursor: pointer; color: #3498db; font-size: 0.65rem; user-select: none;">📊 Probabilités ML (' + Object.keys(a.donnees_sentinel.probabilites).length + ')</summary><ul style="margin: 3px 0; padding-left: 18px; font-size: 0.6rem; max-height: 120px; overflow-y: auto; list-style-type: disc;">' + probListItems + '</ul></details>';
+                            })()}
+                            ${bandesLoaded ? (
+                                bandesCount > 0 ? 
+                                    '<p style="font-size: 0.6rem; color: #6c757d; margin: 0.05rem 0; line-height: 1.2;">📷 ' + bandesCount + ' bande(s)' + (bandesCount >= 3 ? '' : ' <span style="color: #e74c3c;">(minimum 3 requis)</span>') + '</p>' : 
+                                    '<p style="font-size: 0.6rem; color: #e74c3c; margin: 0.05rem 0; line-height: 1.2;">⚠️ Aucune bande (minimum 3 requises pour ML)</p>'
+                            ) : '<p style="font-size: 0.6rem; color: #95a5a6; margin: 0.05rem 0; line-height: 1.2;">📷 Chargement des bandes...</p>'}
+                        </div>
+                        <div style="flex-shrink: 0; margin-left: 0.5rem;">
+                            ${buttonHtml}
+                        </div>
+                    </div>
                 </div>
                 `;
             }).join('');
@@ -3751,27 +4159,18 @@
             const nomBande = bandeSelectionnee || 'B04';
             
             try {
-                // Charger les analyses de cette zone depuis le cache, ou les charger si nécessaire
-                console.log(`[Tuiles] Chargement des analyses pour la zone ${zoneId}...`);
-                const analyses = await loadAnalysesForZone(zoneId, true);
-                if (!analyses || analyses.length === 0) {
-                    console.warn(`[Tuiles] Aucune analyse trouvée pour la zone ${zoneId}`);
-                    masquerBandesSurCarte();
-                    return;
+                // Charger les tuiles complètes (TuileZone) pour la zone
+                console.log(`[Tuiles] Chargement des tuiles complètes (TuileZone) pour zone ${zoneId}, bande ${nomBande}...`);
+                const tuilesResponse = await fetch(`${API_BASE}/tuiles-zone/minimal/?zone_id=${zoneId}&nom_bande=${nomBande}`);
+                if (!tuilesResponse.ok) {
+                    throw new Error(`Erreur HTTP: ${tuilesResponse.status}`);
                 }
+                const tuilesData = await tuilesResponse.json();
+                const toutesTuiles = tuilesData.results || [];
+                console.log(`[Tuiles] ${toutesTuiles.length} tuiles reçues depuis l'API`);
                 
-                // Charger toutes les bandes pour extraire les dates disponibles
-                console.log(`[Tuiles] Chargement des bandes pour zone ${zoneId}, bande ${nomBande}...`);
-                const response = await fetch(`${API_BASE}/bandes/minimal/?zone_id=${zoneId}&nom_bande=${nomBande}`);
-                if (!response.ok) {
-                    throw new Error(`Erreur HTTP: ${response.status}`);
-                }
-                const data = await response.json();
-                const toutesBandes = data.results || [];
-                console.log(`[Tuiles] ${toutesBandes.length} bandes reçues depuis l'API`);
-                
-                if (!toutesBandes || toutesBandes.length === 0) {
-                    console.warn(`[Tuiles] Aucune bande ${nomBande} trouvée pour la zone ${zoneId}`);
+                if (!toutesTuiles || toutesTuiles.length === 0) {
+                    console.warn(`[Tuiles] Aucune tuile ${nomBande} trouvée pour la zone ${zoneId}`);
                     masquerBandesSurCarte();
                     const container = document.getElementById('histogram-container');
                     if (container) container.style.display = 'none';
@@ -3780,26 +4179,29 @@
                     return;
                 }
                 
-                // Filtrer les bandes qui ont un bbox valide
-                const bandesAvecBbox = toutesBandes.filter(bande => {
-                    const bbox = bande.metadata?.bbox;
+                // Filtrer les tuiles qui ont un bbox valide
+                const tuilesAvecBbox = toutesTuiles.filter(item => {
+                    const bbox = item.metadata?.bbox;
                     return bbox && Array.isArray(bbox) && bbox.length === 4;
                 });
                 
-                // Extraire les dates disponibles et grouper les bandes par date
+                // Extraire les dates disponibles et grouper par date
                 bandesParDate = {};
-                bandesAvecBbox.forEach(bande => {
-                    if (bande.date_debut) {
-                        const dateStr = bande.date_debut.split('T')[0]; // Extraire YYYY-MM-DD
+                tuilesAvecBbox.forEach(item => {
+                    if (item.date_debut) {
+                        const dateStr = item.date_debut.split('T')[0]; // Extraire YYYY-MM-DD
                         if (!bandesParDate[dateStr]) {
                             bandesParDate[dateStr] = [];
                         }
-                        bandesParDate[dateStr].push({bande, analyse: null});
+                        bandesParDate[dateStr].push({
+                            bande: item,
+                            analyse: null
+                        });
                     }
                 });
                 
-                // Trier les dates
-                let toutesDates = Object.keys(bandesParDate).sort();
+                // Trier les dates par ordre décroissant (plus récentes en premier)
+                let toutesDates = Object.keys(bandesParDate).sort().reverse();
                 
                 // Filtrer les dates nuageuses si le filtre est activé
                 if (filterCloudyDates) {
@@ -3808,48 +4210,63 @@
                     datesDisponibles = toutesDates;
                 }
                 
-                // Initialiser dateSelectionneeIndex si nécessaire
+                // Préserver la date sélectionnée si elle existe toujours dans les nouvelles dates disponibles
+                // Sinon, sélectionner la date la plus récente (index 0, car triées par ordre décroissant)
                 if (datesDisponibles.length > 0) {
-                    if (dateSelectionneeIndex >= datesDisponibles.length || dateSelectionneeIndex < 0) {
-                        dateSelectionneeIndex = datesDisponibles.length - 1; // Dernière date par défaut
+                    const dateActuelleSelectionnee = datesDisponibles[dateSelectionneeIndex];
+                    
+                    // Si la date actuellement sélectionnée n'existe plus dans les nouvelles dates, sélectionner la plus récente
+                    if (!dateActuelleSelectionnee || dateSelectionneeIndex >= datesDisponibles.length || dateSelectionneeIndex < 0) {
+                        // Les dates sont triées par ordre décroissant, donc la plus récente est à l'index 0
+                        dateSelectionneeIndex = 0;
+                        console.log(`[Tuiles] Date la plus récente sélectionnée: ${datesDisponibles[0]} (index 0)`);
+                    } else {
+                        // La date sélectionnée existe toujours, la conserver
+                        console.log(`[Tuiles] Date sélectionnée conservée: ${dateActuelleSelectionnee} (index ${dateSelectionneeIndex})`);
                     }
                     
-                    // Mettre à jour le carrousel de dates
+                    // Mettre à jour le carrousel de dates et le calendrier
                     mettreAJourCarrouselDates();
                     
-                    // Filtrer les bandes pour la date sélectionnée
+                    // Initialiser le calendrier sur le mois de la date sélectionnée
                     const dateSelectionnee = datesDisponibles[dateSelectionneeIndex];
-                    const bandesPourDate = bandesParDate[dateSelectionnee] || [];
+                    if (dateSelectionnee) {
+                        const dateObj = new Date(dateSelectionnee);
+                        calendarCurrentMonth = dateObj.getMonth();
+                        calendarCurrentYear = dateObj.getFullYear();
+                    }
                     
-                    console.log(`[Tuiles] ${bandesPourDate.length} bandes pour la date ${dateSelectionnee} sur ${toutesBandes.length} total`);
+                    // Filtrer les tuiles pour la date sélectionnée
+                    const tuilesPourDate = bandesParDate[dateSelectionnee] || [];
                     
-                    if (bandesPourDate.length === 0) {
-                        console.warn(`[Tuiles] Aucune bande pour la date sélectionnée ${dateSelectionnee}`);
+                    console.log(`[Tuiles] ${tuilesPourDate.length} tuiles pour la date ${dateSelectionnee} sur ${toutesTuiles.length} total`);
+                    
+                    if (tuilesPourDate.length === 0) {
+                        console.warn(`[Tuiles] Aucune tuile pour la date sélectionnée ${dateSelectionnee}`);
                         masquerBandesSurCarte();
                         return;
                     }
-                    
-                    // Utiliser seulement les bandes de la date sélectionnée
-                    const bandesPourDateSelectionnee = bandesPourDate.map(item => item.bande);
                     
                     // Charger les statistiques pour la normalisation et l'histogramme
                     console.log(`[Tuiles] Chargement des statistiques pour zone ${zoneId}, bande ${nomBande}, date ${dateSelectionnee}...`);
                     let statsGlobales = null;
                     try {
-                        const statsResponse = await fetch(`${API_BASE}/bandes/stats/?zone_id=${zoneId}&nom_bande=${nomBande}&date=${dateSelectionnee}`);
+                        const statsResponse = await fetch(`${API_BASE}/tuiles-zone/stats/?zone_id=${zoneId}&nom_bande=${nomBande}&date=${dateSelectionnee}`);
                         if (statsResponse.ok) {
                             const statsData = await statsResponse.json();
                             statsGlobales = statsData.global;
                             console.log(`[Tuiles] Statistiques chargées:`, statsGlobales);
+                            console.log(`[DEBUG stats] percentile_2:`, statsGlobales?.percentile_2, `percentile_98:`, statsGlobales?.percentile_98);
                             
                             // Remplir imagesNormalisees avec les données pour l'histogramme
-                            if (statsData.by_bande && statsData.by_bande.length > 0) {
+                            if (statsData.by_tuile && statsData.by_tuile.length > 0) {
                                 imagesNormalisees = [];
-                                statsData.by_bande.forEach(bandeStats => {
-                                    const range = bandeStats.max - bandeStats.min;
+                                statsData.by_tuile.forEach(tuileStats => {
+                                    const range = tuileStats.max - tuileStats.min;
                                     if (range > 0) {
-                                        for (let i = 0; i < Math.min(1000, bandeStats.pixel_count); i++) {
-                                            const value = Math.round(bandeStats.mean + (Math.random() - 0.5) * range * 0.5);
+                                        // Générer des échantillons représentatifs pour l'histogramme
+                                        for (let i = 0; i < Math.min(1000, tuileStats.pixel_count); i++) {
+                                            const value = Math.round(tuileStats.mean + (Math.random() - 0.5) * range * 0.5);
                                             imagesNormalisees.push(Math.max(0, Math.min(255, value)));
                                         }
                                     }
@@ -3860,7 +4277,7 @@
                         console.warn(`[Tuiles] Erreur lors du chargement des statistiques:`, error);
                     }
                     
-                    // Créer directement les sources raster XYZ pour chaque bande
+                    // Créer directement les sources raster XYZ pour chaque tuile
                     masquerBandesSurCarte();
                     
                     const addRasterTiles = () => {
@@ -3871,24 +4288,32 @@
                         
                         // Fonction pour ajouter les tuiles une fois la carte prête
                         const addTilesToMap = () => {
-                            console.log(`[Tuiles] Ajout de ${bandesPourDateSelectionnee.length} sources raster à la carte`);
+                            console.log(`[Tuiles] Ajout de ${tuilesPourDate.length} sources raster à la carte`);
                             
-                            bandesPourDateSelectionnee.forEach((bande, index) => {
-                                const bbox = bande.metadata.bbox;
+                            tuilesPourDate.forEach((item, index) => {
+                                const tuile = item.bande;
+                                const bbox = tuile.metadata.bbox;
                                 const [minLon, minLat, maxLon, maxLat] = bbox;
                                 
                                 if (minLon >= maxLon || minLat >= maxLat) {
-                                    console.warn(`[Tuiles] Bande ${bande.id}: Bounds invalides`, { minLon, minLat, maxLon, maxLat });
+                                    console.warn(`[Tuiles] Tuile ${tuile.id}: Bounds invalides`, { minLon, minLat, maxLon, maxLat });
                                     return;
                                 }
                                 
-                                const sourceId = `bande-raster-${bande.id}`;
-                                const layerId = `bande-raster-layer-${bande.id}`;
+                                const sourceId = `tuile-raster-${tuile.id}`;
+                                const layerId = `tuile-raster-layer-${tuile.id}`;
                                 
-                                // Construire l'URL des tuiles avec normalisation si stats disponibles
-                                const normalizeParams = statsGlobales ? 
-                                    `?normalize=true&min=${statsGlobales.percentile_2}&max=${statsGlobales.percentile_98}` : '';
-                                const tileUrl = `${API_BASE}/bandes/${bande.id}/tile/{z}/{x}/{y}.png${normalizeParams}`;
+                                // Construire l'URL des tuiles avec normalisation et masquage des parcelles
+                                const normalizeParams = statsGlobales && statsGlobales.percentile_2 != null && statsGlobales.percentile_98 != null ? 
+                                    `?normalize=true&min=${statsGlobales.percentile_2}&max=${statsGlobales.percentile_98}&mask_parcelles=true` :
+                                    `?mask_parcelles=true`;
+                                const tileUrl = `${API_BASE}/tuiles-zone/${tuile.id}/tile/{z}/{x}/{y}.png${normalizeParams}`;
+                                
+                                // #region agent log
+                                if (statsGlobales) {
+                                    console.log(`[DEBUG tileUrl] statsGlobales:`, statsGlobales, `normalizeParams:`, normalizeParams);
+                                }
+                                // #endregion
                                 
                                 try {
                                     // Vérifier si la source/layer existe déjà sur la carte ou dans les arrays
@@ -3978,7 +4403,7 @@
                                         bandesLayers.push(layerId);
                                     }
                                     
-                                    console.log(`[Tuiles] ✓ Tuile XYZ ajoutée pour bande ${bande.id} (${nomBande})`);
+                                    console.log(`[Tuiles] ✓ Tuile XYZ ajoutée pour tuile ${tuile.id} (${nomBande})`);
                                     console.log(`[Tuiles]   - Source: ${sourceId}`);
                                     console.log(`[Tuiles]   - Layer: ${layerId}`);
                                     console.log(`[Tuiles]   - URL: ${tileUrl}`);
@@ -4026,7 +4451,10 @@
                                 }
                             });
                             
-                            console.log(`[Tuiles] ${bandesPourDateSelectionnee.length} tuiles XYZ ajoutées pour la zone ${zoneId} avec la bande ${nomBande}`);
+                            console.log(`[Tuiles] ${tuilesPourDate.length} tuiles XYZ ajoutées pour la zone ${zoneId} avec la bande ${nomBande}`);
+                            
+                            // Afficher l'histogramme avec les données chargées
+                            afficherHistogramme();
                             
                             // Vérifier que les sources et layers sont bien présents
                             setTimeout(() => {
@@ -4055,16 +4483,14 @@
                                 }
                                 
                                 // Tester une URL de tuile pour vérifier l'accessibilité
-                                if (bandesPourDateSelectionnee.length > 0) {
-                                    const firstBande = bandesPourDateSelectionnee[0];
+                                if (tuilesPourDate.length > 0) {
+                                    const firstTuile = tuilesPourDate[0].bande;
                                     const testZ = Math.floor(map.getZoom() || 10);
                                     const center = map.getCenter();
                                     const testX = Math.floor((center.lng + 180) / 360 * Math.pow(2, testZ));
                                     const testY = Math.floor((1 - Math.log(Math.tan(center.lat * Math.PI / 180) + 1 / Math.cos(center.lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, testZ));
                                     
-                                    const normalizeParams = statsGlobales ? 
-                                        `?normalize=true&min=${statsGlobales.percentile_2}&max=${statsGlobales.percentile_98}` : '';
-                                    const testUrl = `${API_BASE}/bandes/${firstBande.id}/tile/${testZ}/${testX}/${testY}.png${normalizeParams}`;
+                                    const testUrl = `${API_BASE}/tuiles-zone/${firstTuile.id}/tile/${testZ}/${testX}/${testY}.png`;
                                     
                                     console.log(`[Tuiles] Test d'accès à une tuile: ${testUrl}`);
                                     fetch(testUrl, { method: 'HEAD' })
@@ -4082,16 +4508,17 @@
                             }, 1000);
                             
                             // Centrer la carte sur les bounds des tuiles si des tuiles ont été ajoutées
-                            if (bandesPourDateSelectionnee.length > 0) {
-                                // Calculer les bounds combinés de toutes les bandes
+                            if (tuilesPourDate.length > 0) {
+                                // Calculer les bounds combinés de toutes les tuiles
                                 let combinedMinLon = Infinity;
                                 let combinedMinLat = Infinity;
                                 let combinedMaxLon = -Infinity;
                                 let combinedMaxLat = -Infinity;
                                 
-                                bandesPourDateSelectionnee.forEach(bande => {
-                                    if (bande.metadata && bande.metadata.bbox) {
-                                        const [minLon, minLat, maxLon, maxLat] = bande.metadata.bbox;
+                                tuilesPourDate.forEach(item => {
+                                    const tuile = item.bande;
+                                    if (tuile.metadata && tuile.metadata.bbox) {
+                                        const [minLon, minLat, maxLon, maxLat] = tuile.metadata.bbox;
                                         combinedMinLon = Math.min(combinedMinLon, minLon);
                                         combinedMinLat = Math.min(combinedMinLat, minLat);
                                         combinedMaxLon = Math.max(combinedMaxLon, maxLon);
@@ -4272,6 +4699,7 @@
                     if (dateSelectionneeIndex > 0) {
                         dateSelectionneeIndex--;
                         mettreAJourCarrouselDates();
+                        mettreAJourCalendrier();
                         // Si une zone est sélectionnée pour les tuiles, mettre à jour avec la nouvelle date
                         if (zoneSelectionneePourTuiles) {
                             afficherTuilesZone(zoneSelectionneePourTuiles);
@@ -4288,6 +4716,7 @@
                     if (dateSelectionneeIndex < datesDisponibles.length - 1) {
                         dateSelectionneeIndex++;
                         mettreAJourCarrouselDates();
+                        mettreAJourCalendrier();
                         // Si une zone est sélectionnée pour les tuiles, mettre à jour avec la nouvelle date
                         if (zoneSelectionneePourTuiles) {
                             afficherTuilesZone(zoneSelectionneePourTuiles);
@@ -4298,6 +4727,45 @@
                     }
                 });
             }
+            
+            // Gestionnaires d'événements pour la navigation du calendrier
+            const prevMonthBtn = document.getElementById('calendar-prev-month');
+            const nextMonthBtn = document.getElementById('calendar-next-month');
+            
+            if (prevMonthBtn) {
+                prevMonthBtn.addEventListener('click', function() {
+                    calendarCurrentMonth--;
+                    if (calendarCurrentMonth < 0) {
+                        calendarCurrentMonth = 11;
+                        calendarCurrentYear--;
+                    }
+                    mettreAJourCalendrier();
+                });
+            }
+            
+            if (nextMonthBtn) {
+                nextMonthBtn.addEventListener('click', function() {
+                    calendarCurrentMonth++;
+                    if (calendarCurrentMonth > 11) {
+                        calendarCurrentMonth = 0;
+                        calendarCurrentYear++;
+                    }
+                    mettreAJourCalendrier();
+                });
+            }
+            
+            // Fermer le calendrier en cliquant en dehors
+            document.addEventListener('click', function(event) {
+                const popup = document.getElementById('date-calendar-popup');
+                const content = document.getElementById('date-carousel-content');
+                
+                if (popup && calendarVisible && 
+                    !popup.contains(event.target) && 
+                    !content.contains(event.target)) {
+                    calendarVisible = false;
+                    popup.style.display = 'none';
+                }
+            });
         });
         
         // Mettre à jour la légende
@@ -4781,7 +5249,6 @@
         async function toggleZoneDetails(zoneId) {
             const detailsRow = document.getElementById(`zone-details-${zoneId}`);
             const toggleIcon = document.getElementById(`expand-toggle-${zoneId}`);
-            const detailsContent = document.getElementById(`zone-details-content-${zoneId}`);
             
             if (!detailsRow || !toggleIcon) return;
             
@@ -4792,88 +5259,9 @@
                 detailsRow.classList.remove('expanded');
                 toggleIcon.textContent = '▶';
             } else {
-                // Ouvrir et charger les analyses
+                // Ouvrir (les analyses sont affichées dans le panneau expandable)
                 detailsRow.classList.add('expanded');
                 toggleIcon.textContent = '▼';
-                
-                // Charger les analyses si nécessaire
-                const zone = zones.find(z => z.id === zoneId);
-                if (zone) {
-                    let analyses = zone.analyses_parcelles || [];
-                    if (analyses.length === 0) {
-                        analyses = await loadAnalysesForZone(zoneId, true);
-                    }
-                    
-                    // Générer le HTML des analyses
-                    if (detailsContent) {
-                        if (analyses.length === 0) {
-                            detailsContent.innerHTML = '<div class="zone-details-content"><p style="color: #6c757d; font-size: 0.75rem; text-align: center; padding: 1rem;">Aucune analyse disponible</p></div>';
-                        } else {
-                            detailsContent.innerHTML = '<div class="zone-details-content">' + analyses.map(a => `
-                                <div class="analyse-item" id="analyse-item-${a.id}" style="margin-bottom: 0.5rem;">
-                                    <h4 style="font-size: 0.8rem; margin-bottom: 0.2rem;">
-                                        ${a.annee} - Parcelle ${a.parcelle ? a.parcelle.code_parcelle : 'N/A'}: 
-                                        ${a.donnees_sentinel && a.donnees_sentinel.prediction_ml ? 
-                                            `<span style="color: #27ae60; font-weight: bold;">[ML] ${getLibelleLisible(a.libelle_culture, a.code_culture) || 'Non identifié'}</span>` :
-                                            `${getLibelleLisible(a.libelle_culture, a.code_culture) || 'Non identifié'}`}
-                                        ${a.parcelle && a.parcelle.libelle_culture ? 
-                                            `<span style="color: #95a5a6; font-size: 0.85em;"> (RPG: ${getLibelleLisible(a.parcelle.libelle_culture, a.parcelle.code_culture)})</span>` : 
-                                            ''}
-                                        <span id="prediction-ml-analyse-${a.id}" style="margin-left: 10px;"></span>
-                                    </h4>
-                                    ${a.donnees_sentinel && a.donnees_sentinel.prediction_ml_result && a.donnees_sentinel.prediction_ml_result.label_rpg ? 
-                                        `<p style="font-size: 0.7rem; color: #7f8c8d; margin: 0.1rem 0;">
-                                            Comparaison: ML=${getLibelleLisible(a.donnees_sentinel.prediction_ml_result.culture, a.code_culture)} 
-                                            vs RPG=${getLibelleLisible(a.donnees_sentinel.prediction_ml_result.label_rpg, a.parcelle ? a.parcelle.code_culture : '')}
-                                            ${a.donnees_sentinel.prediction_ml_result.culture === a.donnees_sentinel.prediction_ml_result.label_rpg ? 
-                                                ' <span style="color: #27ae60;">✓ Identique</span>' : 
-                                                ' <span style="color: #e74c3c;">✗ Différent</span>'}
-                                        </p>` : ''}
-                                    ${a.confiance ? `<p style="font-size: 0.7rem; color: #6c757d; margin: 0.1rem 0;">Confiance: ${(a.confiance * 100).toFixed(1)}%</p>` : ''}
-                                    ${a.donnees_sentinel && a.donnees_sentinel.probabilites && Object.keys(a.donnees_sentinel.probabilites).length > 0 ? `
-                                        <details style="margin-top: 5px;" open>
-                                            <summary style="cursor: pointer; color: #3498db; font-size: 0.7rem; user-select: none;">📊 Probabilités ML (${Object.keys(a.donnees_sentinel.probabilites).length})</summary>
-                                            <ul style="margin: 5px 0; padding-left: 20px; font-size: 0.65rem; max-height: 150px; overflow-y: auto; list-style-type: disc;">
-                                                ${Object.entries(a.donnees_sentinel.probabilites)
-                                                    .filter(([label, prob]) => prob != null && !isNaN(prob))
-                                                    .map(([label, prob]) => ({ 
-                                                        label, 
-                                                        prob: typeof prob === 'number' ? (prob * 100).toFixed(1) : parseFloat(prob).toFixed(1)
-                                                    }))
-                                                    .sort((a, b) => parseFloat(b.prob) - parseFloat(a.prob))
-                                                    .map(({ label, prob }) => {
-                                                        const isPredicted = label === a.libelle_culture || label === a.donnees_sentinel?.prediction_ml_result?.culture;
-                                                        const color = isPredicted ? '#27ae60' : '#7f8c8d';
-                                                        const weight = isPredicted ? 'bold' : 'normal';
-                                                        return `<li style="color: ${color}; font-weight: ${weight}; margin: 2px 0;">${getLibelleLisible(label, label)}: <strong>${prob}%</strong></li>`;
-                                                    }).join('')}
-                                            </ul>
-                                        </details>
-                                    ` : ''}
-                                    ${a.bandes && a.bandes.length > 0 ? `
-                                        <p style="font-size: 0.65rem; color: #6c757d; margin: 0.1rem 0;">
-                                            ${a.bandes.length} bande(s)
-                                            ${a.parcelle ? `
-                                                <button class="btn" onclick="predireCultureMLAnalyse(${a.id}, '${a.parcelle.code_parcelle}', ${a.annee})" 
-                                                        style="margin-left: 10px; padding: 0.15rem 0.3rem; font-size: 0.65rem;"
-                                                        id="btn-predire-analyse-${a.id}">
-                                                    🔮 Prédire ML
-                                                </button>
-                                            ` : ''}
-                                        </p>
-                                    ` : ''}
-                                </div>
-                            `).join('') + '</div>';
-                            
-                            // Restaurer les prédictions ML
-                            requestAnimationFrame(() => {
-                                setTimeout(() => {
-                                    restorePredictions();
-                                }, 200);
-                            });
-                        }
-                    }
-                }
             }
         }
         

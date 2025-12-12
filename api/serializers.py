@@ -1,6 +1,6 @@
 from rest_framework import serializers
 import json
-from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel
+from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel, TuileZone
 
 
 def _geometry_to_dict(geometry):
@@ -74,10 +74,21 @@ class AnalyseCultureSerializer(serializers.ModelSerializer):
         read_only_fields = ['zone']
 
     def get_bandes(self, obj):
-        """Retourne les bandes associées à cette analyse"""
-        bandes = obj.bandes.all()
+        """Retourne les bandes associées à cette analyse uniquement si elles sont préchargées ou demandées"""
         request = self.context.get('request')
         
+        # Ne charger les bandes que si elles sont explicitement demandées via include_bandes=true
+        # ou si elles sont déjà préchargées (pour éviter les requêtes N+1)
+        include_bandes = request and request.query_params.get('include_bandes', 'false').lower() == 'true'
+        
+        # Vérifier si les bandes sont préchargées (via prefetch_related)
+        # Si prefetch_related a été utilisé, obj.bandes.all() ne fera pas de nouvelle requête
+        # Sinon, on ne charge pas les bandes par défaut
+        if not include_bandes:
+            # Retourner None pour indiquer que les bandes ne sont pas chargées (sera null en JSON)
+            return None
+        
+        bandes = obj.bandes.all()
         result = []
         for b in bandes:
             fichier_url = None
@@ -194,8 +205,19 @@ class BandeSentinelSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
     def get_fichier_url(self, obj):
+        request = self.context.get('request')
+        
+        # OPTIMISATION: Si la bande utilise un TIFF, utiliser l'endpoint d'extraction
+        if obj.fichier_tiff and obj.bande_index is not None:
+            if request:
+                # Construire l'URL de l'endpoint d'extraction
+                extract_url = request.build_absolute_uri(f'/api/bandes/{obj.id}/extract/')
+                return extract_url
+            # Fallback sans request
+            return f'/api/bandes/{obj.id}/extract/'
+        
+        # Rétrocompatibilité: utiliser le fichier PNG individuel
         if obj.fichier:
-            request = self.context.get('request')
             if request:
                 # S'assurer que l'URL est absolue et correctement formatée
                 url = obj.fichier.url
@@ -208,6 +230,7 @@ class BandeSentinelSerializer(serializers.ModelSerializer):
             if not url.startswith('/'):
                 url = '/' + url
             return url
+        
         return None
 
 
@@ -249,4 +272,20 @@ class ZoneAnalyseCreateSerializer(serializers.ModelSerializer):
         geometry = GEOSGeometry(geometry_data)
         validated_data['geometry'] = geometry
         return super().create(validated_data)
+
+
+class TuileZoneSerializer(serializers.ModelSerializer):
+    """Serializer pour les tuiles complètes de zone"""
+    zone = ZoneAnalyseSimpleSerializer(read_only=True)
+    
+    class Meta:
+        model = TuileZone
+        fields = '__all__'
+
+
+class TuileZoneMinimalSerializer(serializers.ModelSerializer):
+    """Serializer minimal pour les tuiles XYZ - retourne seulement id, nom_bande, date et metadata.bbox"""
+    class Meta:
+        model = TuileZone
+        fields = ['id', 'nom_bande', 'date_debut', 'date_fin', 'metadata', 'zone_id', 'annee', 'resolution']
 

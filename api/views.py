@@ -9,14 +9,16 @@ from django.db.models import Count, Q
 from django.http import HttpResponse, Http404
 from django.views.decorators.cache import cache_control
 from django.views.decorators.http import require_http_methods
-from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel
+from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel, TuileZone
 from .serializers import (
     TelepacParcelleSerializer,
     ZoneAnalyseSerializer,
     ZoneAnalyseSimpleSerializer,
     ZoneAnalyseCreateSerializer,
     AnalyseCultureSerializer,
-    BandeSentinelSerializer
+    BandeSentinelSerializer,
+    TuileZoneSerializer,
+    TuileZoneMinimalSerializer
 )
 from .services import SentinelHubService, CultureIdentificationService, TelepacService
 from .tasks import (
@@ -50,12 +52,22 @@ class TelepacParcelleViewSet(viewsets.ReadOnlyModelViewSet):
         queryset = super().get_queryset()
         annee = self.request.query_params.get('annee')
         code_culture = self.request.query_params.get('code_culture')
+        code_parcelle = self.request.query_params.get('code_parcelle')
         zone_id = self.request.query_params.get('zone_id')
         
         if annee:
-            queryset = queryset.filter(annee=annee)
+            try:
+                annee_int = int(annee)
+                queryset = queryset.filter(annee=annee_int)
+            except ValueError:
+                pass  # Ignorer si l'année n'est pas un entier valide
+        
+        if code_parcelle:
+            queryset = queryset.filter(code_parcelle=code_parcelle)
+        
         if code_culture:
             queryset = queryset.filter(code_culture=code_culture)
+        
         if zone_id:
             try:
                 zone = ZoneAnalyse.objects.get(pk=zone_id)
@@ -536,6 +548,15 @@ class AnalyseCultureViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        # Précharger la parcelle et la zone pour éviter les requêtes N+1
+        # Ne pas précharger les bandes par défaut - elles seront chargées à la demande
+        queryset = queryset.select_related('parcelle', 'zone')
+        
+        # Précharger les bandes uniquement si explicitement demandé
+        include_bandes = self.request.query_params.get('include_bandes', 'false').lower() == 'true'
+        if include_bandes:
+            queryset = queryset.prefetch_related('bandes')
+        
         zone_id = self.request.query_params.get('zone')
         parcelle_id = self.request.query_params.get('parcelle')
         annee = self.request.query_params.get('annee')
@@ -807,6 +828,92 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
         if request.query_params.get('minimal') == 'true':
             self.pagination_class = None
         return super().list(request, *args, **kwargs)
+    
+    @action(detail=True, methods=['get'])
+    def extract(self, request, pk=None):
+        """
+        Extrait une bande depuis un TIFF multi-bandes et retourne un PNG
+        Format: /api/bandes/{id}/extract/?normalize=true&gain=3.0
+        """
+        from django.http import HttpResponse, Http404
+        from django.conf import settings
+        import os
+        import rasterio
+        import numpy as np
+        from PIL import Image
+        import io
+        
+        bande = self.get_object()
+        
+        # Vérifier si la bande utilise un TIFF
+        if not bande.fichier_tiff or bande.bande_index is None:
+            # Fallback sur le fichier PNG individuel si disponible
+            if bande.fichier:
+                from django.http import FileResponse
+                return FileResponse(open(bande.fichier.path, 'rb'), content_type='image/png')
+            raise Http404("Bande non disponible (ni TIFF ni PNG)")
+        
+        try:
+            # Lire le TIFF
+            tiff_path = bande.fichier_tiff.path
+            if not os.path.exists(tiff_path):
+                raise Http404("Fichier TIFF introuvable")
+            
+            # Paramètres de normalisation
+            normalize = request.query_params.get('normalize', 'true').lower() == 'true'
+            gain = float(request.query_params.get('gain', '3.0'))
+            
+            # Extraire la bande spécifique depuis le TIFF
+            with rasterio.open(tiff_path) as src:
+                # Vérifier que l'index est valide
+                if bande.bande_index < 1 or bande.bande_index > src.count:
+                    raise Http404(f"Index de bande invalide: {bande.bande_index} (TIFF a {src.count} bandes)")
+                
+                # Lire la bande (rasterio utilise des indices 1-based)
+                band_data = src.read(bande.bande_index)
+                
+                # Convertir en 2D si nécessaire
+                if len(band_data.shape) == 3:
+                    band_data = band_data[0, :, :]
+            
+            # Normaliser les données
+            if normalize:
+                # Remplacer NaN par 0
+                band_data_clean = np.where(np.isnan(band_data), 0, band_data)
+                
+                # Normaliser selon le type de bande
+                if bande.nom_bande in ['CLP']:
+                    # CLP est déjà en 0-1, convertir directement
+                    normalized = np.clip(band_data_clean * 255, 0, 255).astype(np.uint8)
+                elif bande.nom_bande in ['SCL']:
+                    # SCL est en classes 0-11, étirer pour visualisation
+                    normalized = np.clip(band_data_clean * 20, 0, 255).astype(np.uint8)
+                else:
+                    # Bandes de réflectance: appliquer gain et normaliser
+                    normalized = np.clip(band_data_clean * gain * 255, 0, 255).astype(np.uint8)
+            else:
+                # Pas de normalisation, convertir directement
+                normalized = np.clip(band_data, 0, 255).astype(np.uint8)
+            
+            # Créer l'image PNG
+            img = Image.fromarray(normalized, 'L')  # Mode L = grayscale
+            
+            # Sauvegarder dans un buffer
+            buffer = io.BytesIO()
+            img.save(buffer, format='PNG')
+            buffer.seek(0)
+            
+            # Retourner la réponse
+            response = HttpResponse(buffer.read(), content_type='image/png')
+            response['Content-Disposition'] = f'inline; filename="bande_{bande.nom_bande}_{bande.id}.png"'
+            response['Cache-Control'] = 'public, max-age=3600'
+            return response
+            
+        except Exception as e:
+            print(f"Erreur lors de l'extraction de la bande depuis le TIFF: {e}")
+            import traceback
+            traceback.print_exc()
+            raise Http404(f"Erreur lors de l'extraction: {str(e)}")
 
 
 @api_view(['GET'])
@@ -814,16 +921,23 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
 @cache_control(max_age=3600, public=True)
 def bande_tile_view(request, bande_id, z, x, y):
     """
-    Service de tuiles XYZ pour les bandes Sentinel avec normalisation optionnelle
-    Format: /api/bandes/{id}/tile/{z}/{x}/{y}.png?normalize=true&min=0&max=255
+    Service de tuiles XYZ pour les bandes Sentinel - redirige vers TuileZone si disponible
+    Format: /api/bandes/{id}/tile/{z}/{x}/{y}.png
+    
+    Si la bande provient d'une TuileZone (bande.tuile_zone), utilise la tuile complète.
+    Sinon, retourne une erreur 404 (les tuiles doivent être créées via TuileZone).
     """
     try:
-        bande = BandeSentinel.objects.select_related('analyse').get(pk=bande_id)
+        bande = BandeSentinel.objects.select_related('analyse', 'tuile_zone').get(pk=bande_id)
     except BandeSentinel.DoesNotExist:
         raise Http404("Bande non trouvée")
     
-    if not bande.fichier:
-        raise Http404("Fichier de bande non disponible")
+    # Si la bande provient d'une TuileZone, utiliser la tuile complète
+    if bande.tuile_zone and bande.tuile_zone.fichier:
+        return tuile_zone_tile_view(request, bande.tuile_zone.id, z, x, y)
+    
+    # Sinon, erreur - les tuiles doivent être créées via TuileZone
+    raise Http404("Cette bande n'a pas de tuile complète associée. Utilisez TuileZone pour créer les tuiles.")
     
     try:
         from PIL import Image
@@ -844,18 +958,10 @@ def bande_tile_view(request, bande_id, z, x, y):
         
         minx, miny, maxx, maxy = bbox
         
-        # Calculer le bbox de la tuile en coordonnées géographiques (format XYZ)
-        def num2deg(xtile, ytile, zoom):
-            """Convertit les coordonnées de tuile XYZ en coordonnées géographiques"""
-            n = 2.0 ** zoom
-            lon_deg = xtile / n * 360.0 - 180.0
-            lat_rad = math.atan(math.sinh(math.pi * (1 - 2 * ytile / n)))
-            lat_deg = math.degrees(lat_rad)
-            return lon_deg, lat_deg
-        
-        # Calculer le bbox de la tuile demandée
-        tile_min_lon, tile_max_lat = num2deg(x, y, z)
-        tile_max_lon, tile_min_lat = num2deg(x + 1, y + 1, z)
+        # Calculer le bbox de la tuile demandée (WGS84) avec mercantile pour éviter toute erreur de projection
+        import mercantile
+        tile_bounds = mercantile.bounds(x, y, z)  # (west, south, east, north)
+        tile_min_lon, tile_min_lat, tile_max_lon, tile_max_lat = tile_bounds
         
         # Charger l'image source
         img_path = bande.fichier.path
@@ -1134,11 +1240,1354 @@ def bandes_stats_view(request):
             'count': len(result_stats)
         })
     else:
+            return Response({
+                'global': None,
+                'by_bande': [],
+                'count': 0
+            })
+
+
+@api_view(['GET'])
+@cache_control(max_age=0, no_cache=True, no_store=True, must_revalidate=True)
+def tuile_zone_tile_view(request, tuile_id, z, x, y):
+    """
+    Proxy HTTP vers titiler pour servir des tuiles depuis un TIFF géoréférencé.
+    Format: /api/tuiles-zone/{id}/tile/{z}/{x}/{y}.png?normalize=true&min=0&max=255&mask_parcelles=false
+    """
+    from django.conf import settings
+    import os
+    import requests
+    import urllib.parse
+    
+    try:
+        tuile = TuileZone.objects.select_related('zone').get(pk=tuile_id)
+    except TuileZone.DoesNotExist:
+        raise Http404("Tuile non trouvée")
+    
+    if not tuile.fichier:
+        raise Http404("Fichier de tuile non disponible")
+    
+    # Construire le chemin du fichier relatif depuis MEDIA_ROOT
+    file_path = tuile.fichier.path
+    media_root = settings.MEDIA_ROOT
+    
+    if not file_path.startswith(str(media_root)):
+        raise Http404("Fichier de tuile en dehors de MEDIA_ROOT")
+    
+    # Chemin relatif depuis MEDIA_ROOT
+    relative_path = file_path[len(str(media_root)):].lstrip('/')
+    
+    # Construire l'URL du fichier pour titiler
+    # Utiliser file:// avec le chemin absolu dans le conteneur
+    # Le montage .:/app dans docker-compose permet d'accéder aux fichiers
+    file_url = f"file:///app/media/{relative_path}"
+    
+    # URL de base de titiler
+    titiler_base_url = os.getenv('TITILER_URL', 'http://titiler:8080')
+    
+    # Récupérer les paramètres
+    normalize = request.query_params.get('normalize', 'false').lower() == 'true'
+    min_val = request.query_params.get('min')
+    max_val = request.query_params.get('max')
+    mask_parcelles = request.query_params.get('mask_parcelles', 'false').lower() == 'true'
+    
+    # #region agent log
+    import json
+    import os
+    debug_log_path = '/app/.cursor/debug.log'
+    try:
+        os.makedirs('/app/.cursor', exist_ok=True)
+        # Logger aussi la query string brute pour voir ce qui est reçu
+        query_string_raw = request.META.get('QUERY_STRING', '')
+        with open(debug_log_path, 'a') as f:
+            f.write(json.dumps({
+                'sessionId': 'debug-session',
+                'runId': 'run3',
+                'hypothesisId': 'A',
+                'location': 'api/views.py:1288',
+                'message': 'Paramètres de normalisation reçus',
+                'data': {
+                    'normalize': normalize, 
+                    'min_val': min_val, 
+                    'max_val': max_val, 
+                    'mask_parcelles': mask_parcelles, 
+                    'tuile_id': tuile_id, 
+                    'z': z, 
+                    'x': x, 
+                    'y': y,
+                    'query_string_raw': query_string_raw,
+                    'all_params': dict(request.query_params)
+                },
+                'timestamp': int(__import__('time').time() * 1000)
+            }) + '\n')
+    except Exception as e:
+        import sys
+        sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
+    # #endregion
+    
+    # Construire les paramètres pour titiler
+    params = {'url': file_url}
+    
+    # Si le fichier est un TIFF multi-bandes, spécifier la bande à utiliser
+    # Les métadonnées contiennent bande_index (0-based)
+    metadata = tuile.metadata or {}
+    bande_index = metadata.get('bande_index')
+    
+    # Utiliser les métadonnées pour déterminer l'index de bande (pas besoin d'ouvrir le fichier)
+    # Les fichiers TuileZone sont généralement multi-bandes
+    # bande_index dans metadata est 0-based, titiler attend 1-based
+    if bande_index is not None:
+        # Convertir de 0-based à 1-based pour titiler
+        bidx = bande_index + 1
+        # Titiler attend bidx comme une liste d'entiers
+        params['bidx'] = [bidx]
+        # #region agent log
+        try:
+            with open(debug_log_path, 'a') as f:
+                f.write(json.dumps({
+                    'sessionId': 'debug-session',
+                    'runId': 'run1',
+                    'hypothesisId': 'B',
+                    'location': 'api/views.py:1309',
+                    'message': 'bidx ajouté depuis metadata',
+                    'data': {'bande_index': bande_index, 'bidx': bidx, 'nom_bande': tuile.nom_bande},
+                    'timestamp': int(__import__('time').time() * 1000)
+                }) + '\n')
+        except Exception as e:
+            import sys
+            sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
+        # #endregion
+    else:
+        # #region agent log
+        try:
+            with open(debug_log_path, 'a') as f:
+                f.write(json.dumps({
+                    'sessionId': 'debug-session',
+                    'runId': 'run1',
+                    'hypothesisId': 'B',
+                    'location': 'api/views.py:1314',
+                    'message': 'Pas de bande_index dans metadata',
+                    'data': {'nom_bande': tuile.nom_bande, 'metadata': metadata},
+                    'timestamp': int(__import__('time').time() * 1000)
+                }) + '\n')
+        except Exception as e:
+            import sys
+            sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
+        # #endregion
+    
+    # Titiler supporte rescale pour la normalisation
+    if normalize and min_val and max_val:
+        # Les valeurs min/max reçues sont en 0-255 (percentiles calculés depuis les stats)
+        # Mais titiler attend les valeurs brutes du TIFF (qui sont en float 0-1)
+        # Utiliser les valeurs min/max globales au lieu des percentiles pour éviter les tuiles noires
+        # à fort zoom où certaines tuiles peuvent avoir des valeurs hors de la plage percentile
+        metadata = tuile.metadata or {}
+        if 'min_raw' in metadata and 'max_raw' in metadata:
+            # Utiliser directement les valeurs min/max brutes de titiler (plage complète)
+            min_val_normalized = metadata['min_raw']
+            max_val_normalized = metadata['max_raw']
+        elif 'percentile_2_raw' in metadata and 'percentile_98_raw' in metadata:
+            # Fallback : utiliser les percentiles si min/max ne sont pas disponibles
+            min_val_normalized = metadata['percentile_2_raw']
+            max_val_normalized = metadata['percentile_98_raw']
+        else:
+            # Fallback : convertir depuis 0-255
+            min_val_normalized = float(min_val) / 255.0
+            max_val_normalized = float(max_val) / 255.0
+        
+        params['rescale'] = f"{min_val_normalized},{max_val_normalized}"
+        
+        # #region agent log
+        try:
+            import json
+            debug_log_path = '/app/.cursor/debug.log'
+            with open(debug_log_path, 'a') as f:
+                f.write(json.dumps({
+                    'sessionId': 'debug-session',
+                    'runId': 'run4',
+                    'hypothesisId': 'K,L',
+                    'location': 'api/views.py:1318',
+                    'message': 'rescale ajouté avec conversion',
+                    'data': {
+                        'z': z, 'x': x, 'y': y,
+                        'min_val': min_val, 'max_val': max_val, 
+                        'min_val_normalized': min_val_normalized, 
+                        'max_val_normalized': max_val_normalized, 
+                        'rescale': params['rescale'],
+                        'has_raw_percentiles': 'percentile_2_raw' in metadata
+                    },
+                    'timestamp': int(__import__('time').time() * 1000)
+                }) + '\n')
+        except: pass
+        # #endregion
+        # #region agent log
+        try:
+            with open(debug_log_path, 'a') as f:
+                f.write(json.dumps({
+                    'sessionId': 'debug-session',
+                    'runId': 'run1',
+                    'hypothesisId': 'D',
+                    'location': 'api/views.py:1318',
+                    'message': 'rescale ajouté aux params',
+                    'data': {'rescale': params['rescale'], 'min_val': min_val, 'max_val': max_val, 'normalize': normalize},
+                    'timestamp': int(__import__('time').time() * 1000)
+                }) + '\n')
+        except Exception as e:
+            import sys
+            sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
+        # #endregion
+    else:
+        # #region agent log
+        try:
+            with open(debug_log_path, 'a') as f:
+                f.write(json.dumps({
+                    'sessionId': 'debug-session',
+                    'runId': 'run1',
+                    'hypothesisId': 'D',
+                    'location': 'api/views.py:1320',
+                    'message': 'rescale NON ajouté',
+                    'data': {'normalize': normalize, 'min_val': min_val, 'max_val': max_val},
+                    'timestamp': int(__import__('time').time() * 1000)
+                }) + '\n')
+        except Exception as e:
+            import sys
+            sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
+        # #endregion
+    
+    # Construire l'URL complète vers titiler
+    # urllib.parse.urlencode avec doseq=True pour gérer les listes (bidx)
+    query_string = urllib.parse.urlencode(params, doseq=True)
+    titiler_url = f"{titiler_base_url}/cog/tiles/{z}/{x}/{y}?{query_string}"
+    
+    # #region agent log
+    try:
+        with open(debug_log_path, 'a') as f:
+            f.write(json.dumps({
+                'sessionId': 'debug-session',
+                'runId': 'run1',
+                'hypothesisId': 'A,D',
+                'location': 'api/views.py:1323',
+                'message': 'URL titiler construite',
+                'data': {'titiler_url': titiler_url, 'params': params},
+                'timestamp': int(__import__('time').time() * 1000)
+            }) + '\n')
+    except Exception as e:
+        import sys
+        sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
+    # #endregion
+    
+    try:
+        # Faire une requête HTTP vers titiler
+        response = requests.get(titiler_url, timeout=30, stream=True)
+        
+        # Gérer les erreurs 500 de titiler (fichier corrompu ou format non supporté)
+        if response.status_code == 500:
+            # #region agent log
+            try:
+                import json
+                debug_log_path = '/app/.cursor/debug.log'
+                with open(debug_log_path, 'a') as f:
+                    f.write(json.dumps({
+                        'sessionId': 'debug-session',
+                        'runId': 'run5',
+                        'hypothesisId': 'N',
+                        'location': 'api/views.py:1484',
+                        'message': 'Erreur 500 de titiler détectée, retour tuile transparente',
+                        'data': {
+                            'z': z, 'x': x, 'y': y,
+                            'tuile_id': tuile_id,
+                            'file_url': file_url,
+                            'titiler_url': titiler_url
+                        },
+                        'timestamp': int(__import__('time').time() * 1000)
+                    }) + '\n')
+            except: pass
+            # #endregion
+            # Retourner une tuile transparente au lieu d'une erreur
+            from PIL import Image
+            import io
+            tile_img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+            output = io.BytesIO()
+            tile_img.save(output, format='PNG')
+            output.seek(0)
+            transparent_response = HttpResponse(output.read(), content_type='image/png')
+            transparent_response['Cache-Control'] = 'public, max-age=3600'
+            return transparent_response
+        
+        response.raise_for_status()
+        
+        # #region agent log
+        try:
+            import json
+            debug_log_path = '/app/.cursor/debug.log'
+            content_size = len(response.content) if hasattr(response, 'content') else 0
+            # Vérifier si l'image est noire en analysant quelques pixels
+            is_black = False
+            try:
+                from PIL import Image
+                import io
+                img = Image.open(io.BytesIO(response.content))
+                # Échantillonner quelques pixels pour vérifier s'ils sont noirs
+                pixels_sample = []
+                width, height = img.size
+                for i in range(0, min(100, width * height), max(1, (width * height) // 100)):
+                    x_sample = i % width
+                    y_sample = i // width
+                    if y_sample < height:
+                        pixel = img.getpixel((x_sample, y_sample))
+                        if isinstance(pixel, tuple):
+                            pixels_sample.append(sum(pixel[:3]) / len(pixel[:3]))
+                        else:
+                            pixels_sample.append(pixel)
+                avg_brightness = sum(pixels_sample) / len(pixels_sample) if pixels_sample else 0
+                is_black = avg_brightness < 10  # Seuil pour considérer l'image comme noire
+            except:
+                pass
+            
+            with open(debug_log_path, 'a') as f:
+                f.write(json.dumps({
+                    'sessionId': 'debug-session',
+                    'runId': 'run4',
+                    'hypothesisId': 'K,L,M',
+                    'location': 'api/views.py:1330',
+                    'message': 'Réponse titiler reçue',
+                    'data': {
+                        'z': z, 'x': x, 'y': y,
+                        'status_code': response.status_code, 
+                        'content_type': response.headers.get('Content-Type'), 
+                        'content_size': content_size,
+                        'is_black': is_black,
+                        'avg_brightness': avg_brightness if 'avg_brightness' in locals() else None,
+                        'rescale_used': params.get('rescale')
+                    },
+                    'timestamp': int(__import__('time').time() * 1000)
+                }) + '\n')
+        except Exception as e:
+            import sys
+            sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
+        # #endregion
+        
+        # Appliquer le masque des parcelles si demandé
+        if mask_parcelles:
+            # #region agent log
+            try:
+                import json
+                debug_log_path = '/app/.cursor/debug.log'
+                with open(debug_log_path, 'a') as f:
+                    f.write(json.dumps({
+                        'sessionId': 'debug-session',
+                        'runId': 'run6',
+                        'hypothesisId': 'Q',
+                        'location': 'api/views.py:1548',
+                        'message': 'Masquage des parcelles activé',
+                        'data': {
+                            'z': z, 'x': x, 'y': y,
+                            'tuile_id': tuile_id,
+                            'annee': tuile.annee,
+                            'zone_id': tuile.zone.id
+                        },
+                        'timestamp': int(__import__('time').time() * 1000)
+                    }) + '\n')
+            except: pass
+            # #endregion
+            
+            from PIL import Image
+            import io
+            import json
+            import mercantile
+            
+            try:
+                # Charger l'image retournée par titiler
+                tile_img = Image.open(io.BytesIO(response.content))
+                
+                # Appliquer le dégradé vert-rouge si normalisation activée
+                if normalize and min_val and max_val:
+                    import numpy as np
+                    
+                    # Titiler retourne une image normalisée (grâce à rescale), mais elle peut être en niveaux de gris (L)
+                    # Convertir en RGB si nécessaire
+                    if tile_img.mode == 'L':
+                        # Image en niveaux de gris, convertir en RGB
+                        tile_img = tile_img.convert('RGB')
+                    elif tile_img.mode not in ['RGB', 'RGBA']:
+                        tile_img = tile_img.convert('RGB')
+                    
+                    # Convertir en numpy array
+                    img_array = np.array(tile_img, dtype=np.float32)
+                    
+                    # Si l'image est en RGB, prendre la moyenne des canaux pour obtenir une valeur normalisée
+                    # (titiler retourne déjà une image normalisée entre 0-255 grâce à rescale)
+                    if len(img_array.shape) == 3 and img_array.shape[2] == 3:
+                        # Image RGB : calculer la moyenne des canaux pour obtenir une valeur normalisée
+                        normalized_values = np.mean(img_array, axis=2) / 255.0
+                    elif len(img_array.shape) == 2:
+                        # Image en niveaux de gris déjà convertie
+                        normalized_values = img_array / 255.0
+                    else:
+                        normalized_values = img_array[:, :, 0] / 255.0
+                    
+                    # Appliquer le dégradé vert-rouge sur les valeurs normalisées
+                    # Créer une nouvelle image RGB avec le dégradé
+                    height, width = normalized_values.shape
+                    rgb_array = np.zeros((height, width, 3), dtype=np.uint8)
+                    
+                    # Appliquer dégradé vert (0) -> jaune -> rouge (1)
+                    # Vert à jaune (0-0.5): R augmente, G=255, B=0
+                    # Jaune à rouge (0.5-1): R=255, G diminue, B=0
+                    mask_low = normalized_values < 0.5
+                    
+                    # Canal R (rouge)
+                    rgb_array[:, :, 0] = np.where(mask_low, (normalized_values * 2 * 255).astype(np.uint8), 255)
+                    # Canal G (vert)
+                    rgb_array[:, :, 1] = np.where(mask_low, 255, ((1 - (normalized_values - 0.5) * 2) * 255).astype(np.uint8))
+                    # Canal B (bleu) - toujours 0
+                    rgb_array[:, :, 2] = 0
+                    
+                    # Convertir back en Image
+                    tile_img = Image.fromarray(rgb_array, mode='RGB')
+                
+                # #region agent log
+                try:
+                    import json
+                    debug_log_path = '/app/.cursor/debug.log'
+                    with open(debug_log_path, 'a') as f:
+                        f.write(json.dumps({
+                            'sessionId': 'debug-session',
+                            'runId': 'run6',
+                            'hypothesisId': 'Q',
+                            'location': 'api/views.py:1565',
+                            'message': 'Image chargée depuis titiler',
+                            'data': {
+                                'z': z, 'x': x, 'y': y,
+                                'image_mode': tile_img.mode,
+                                'image_size': tile_img.size,
+                                'gradient_applied': normalize and min_val and max_val
+                            },
+                            'timestamp': int(__import__('time').time() * 1000)
+                        }) + '\n')
+                except: pass
+                # #endregion
+                
+                # Calculer le bbox de la tuile XYZ en WGS84
+                tile_bounds = mercantile.bounds(x, y, z)
+                tile_min_lon, tile_min_lat = tile_bounds.west, tile_bounds.south
+                tile_max_lon, tile_max_lat = tile_bounds.east, tile_bounds.north
+                
+                # Récupérer les parcelles qui intersectent avec la zone de la tuile
+                # Note: On récupère toutes les parcelles de la zone, puis on les filtre par coordonnées pixels
+                # pour ne garder que celles qui sont dans la tuile XYZ
+                from .models import TelepacParcelle
+                parcelles = TelepacParcelle.objects.filter(
+                    annee=tuile.annee,
+                    geometry__intersects=tuile.zone.geometry
+                )
+                
+                # #region agent log
+                try:
+                    import json
+                    debug_log_path = '/app/.cursor/debug.log'
+                    with open(debug_log_path, 'a') as f:
+                        f.write(json.dumps({
+                            'sessionId': 'debug-session',
+                            'runId': 'run6',
+                            'hypothesisId': 'Q',
+                            'location': 'api/views.py:1580',
+                            'message': 'Parcelles récupérées',
+                            'data': {
+                                'z': z, 'x': x, 'y': y,
+                                'parcelles_count': parcelles.count(),
+                                'tile_bounds': {
+                                    'min_lon': tile_min_lon,
+                                    'min_lat': tile_min_lat,
+                                    'max_lon': tile_max_lon,
+                                    'max_lat': tile_max_lat
+                                }
+                            },
+                            'timestamp': int(__import__('time').time() * 1000)
+                        }) + '\n')
+                except: pass
+                # #endregion
+                
+                if parcelles.exists():
+                    from PIL import ImageDraw
+                    mask = Image.new('L', (256, 256), 0)
+                    draw = ImageDraw.Draw(mask)
+                    lon_range = tile_max_lon - tile_min_lon
+                    lat_range = tile_max_lat - tile_min_lat
+                    
+                    polygons_drawn = 0
+                    
+                    if lon_range > 0 and lat_range > 0:
+                        for parcelle in parcelles:
+                            try:
+                                geojson = json.loads(parcelle.geometry.geojson)
+                                coords = None
+                                if geojson.get('type') == 'Polygon':
+                                    coords = geojson['coordinates'][0]
+                                elif geojson.get('type') == 'MultiPolygon' and geojson['coordinates']:
+                                    # Pour MultiPolygon, prendre le premier polygone
+                                    coords = geojson['coordinates'][0][0]
+                                
+                                if coords:
+                                    pixel_coords = []
+                                    for coord_pair in coords:
+                                        if len(coord_pair) >= 2:
+                                            lon, lat = coord_pair[0], coord_pair[1]
+                                            px = int(round((lon - tile_min_lon) / lon_range * 256))
+                                            py = int(round((tile_max_lat - lat) / lat_range * 256))
+                                            px = max(0, min(255, px))
+                                            py = max(0, min(255, py))
+                                            pixel_coords.append((px, py))
+                                    
+                                    if len(pixel_coords) >= 3:
+                                        draw.polygon(pixel_coords, fill=255)
+                                        polygons_drawn += 1
+                            except Exception as e:
+                                # #region agent log
+                                try:
+                                    import json
+                                    debug_log_path = '/app/.cursor/debug.log'
+                                    with open(debug_log_path, 'a') as f:
+                                        f.write(json.dumps({
+                                            'sessionId': 'debug-session',
+                                            'runId': 'run6',
+                                            'hypothesisId': 'Q',
+                                            'location': 'api/views.py:1620',
+                                            'message': 'Erreur lors du dessin d\'une parcelle',
+                                            'data': {
+                                                'z': z, 'x': x, 'y': y,
+                                                'error': str(e)
+                                            },
+                                            'timestamp': int(__import__('time').time() * 1000)
+                                        }) + '\n')
+                                except: pass
+                                # #endregion
+                                continue
+                        
+                        # #region agent log
+                        try:
+                            import json
+                            import numpy as np
+                            debug_log_path = '/app/.cursor/debug.log'
+                            mask_array = np.array(mask)
+                            white_pixels = np.sum(mask_array == 255)
+                            with open(debug_log_path, 'a') as f:
+                                f.write(json.dumps({
+                                    'sessionId': 'debug-session',
+                                    'runId': 'run6',
+                                    'hypothesisId': 'Q',
+                                    'location': 'api/views.py:1635',
+                                    'message': 'Masque créé',
+                                    'data': {
+                                        'z': z, 'x': x, 'y': y,
+                                        'polygons_drawn': polygons_drawn,
+                                        'white_pixels_count': int(white_pixels),
+                                        'mask_has_content': white_pixels > 0
+                                    },
+                                    'timestamp': int(__import__('time').time() * 1000)
+                                }) + '\n')
+                        except: pass
+                        # #endregion
+                        
+                        # Vérifier que le masque contient des pixels visibles avant de l'appliquer
+                        import numpy as np
+                        mask_array_check = np.array(mask)
+                        white_pixels_count = np.sum(mask_array_check == 255)
+                        
+                        if white_pixels_count == 0:
+                            # Pas de parcelles dans cette tuile, retourner une tuile transparente
+                            tile_img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+                        else:
+                            # Appliquer le masque à l'image et normaliser uniquement à l'intérieur des parcelles
+                            if tile_img.mode != 'RGBA':
+                                tile_img = tile_img.convert('RGBA')
+                            
+                            mask_arr = np.array(mask, dtype=np.float32) / 255.0
+                            
+                            # Si normalisation activée, appliquer le dégradé uniquement à l'intérieur des parcelles
+                            if normalize and min_val and max_val:
+                                # Extraire les canaux RGB
+                                rgb_channels = tile_img.split()[:3]
+                                rgb_arrays = [np.array(channel, dtype=np.float32) for channel in rgb_channels]
+                                rgb_array = np.stack(rgb_arrays, axis=2)  # (H, W, 3)
+                                
+                                # Calculer les valeurs normalisées (moyenne des canaux)
+                                if rgb_array.shape[2] == 3:
+                                    normalized_values = np.mean(rgb_array, axis=2) / 255.0
+                                else:
+                                    normalized_values = rgb_array[:, :, 0] / 255.0
+                                
+                                # Créer une nouvelle image RGB avec le dégradé
+                                height, width = normalized_values.shape
+                                gradient_rgb = np.zeros((height, width, 3), dtype=np.uint8)
+                                
+                                # Appliquer dégradé vert (0) -> jaune -> rouge (1) uniquement où mask_arr > 0
+                                mask_low = normalized_values < 0.5
+                                
+                                # Canal R (rouge)
+                                gradient_rgb[:, :, 0] = np.where(mask_low, (normalized_values * 2 * 255).astype(np.uint8), 255)
+                                # Canal G (vert)
+                                gradient_rgb[:, :, 1] = np.where(mask_low, 255, ((1 - (normalized_values - 0.5) * 2) * 255).astype(np.uint8))
+                                # Canal B (bleu) - toujours 0
+                                gradient_rgb[:, :, 2] = 0
+                                
+                                # Appliquer le masque : garder le dégradé uniquement à l'intérieur des parcelles
+                                # À l'extérieur des parcelles, garder l'image originale ou rendre transparent
+                                mask_3d = np.expand_dims(mask_arr, axis=2)  # (H, W) -> (H, W, 1)
+                                rgb_final = np.where(mask_3d > 0, gradient_rgb, rgb_array.astype(np.uint8))
+                                
+                                # Convertir en Image
+                                tile_img_rgb = Image.fromarray(rgb_final, mode='RGB')
+                                tile_img = tile_img_rgb.convert('RGBA')
+                                
+                                # Appliquer le masque sur l'alpha
+                                alpha = np.array(tile_img.split()[3], dtype=np.float32)
+                                alpha = (alpha * mask_arr).astype(np.uint8)
+                                rgb = tile_img.split()[:3]
+                                tile_img = Image.merge('RGBA', rgb + (Image.fromarray(alpha, mode='L'),))
+                            else:
+                                # Pas de normalisation, appliquer juste le masque
+                                alpha = np.array(tile_img.split()[3], dtype=np.float32)
+                                alpha = (alpha * mask_arr).astype(np.uint8)
+                                rgb = tile_img.split()[:3]
+                                tile_img = Image.merge('RGBA', rgb + (Image.fromarray(alpha, mode='L'),))
+                        
+                        # #region agent log
+                        try:
+                            import json
+                            import numpy as np
+                            debug_log_path = '/app/.cursor/debug.log'
+                            final_alpha = np.array(tile_img.split()[3])
+                            visible_pixels = np.sum(final_alpha > 0)
+                            with open(debug_log_path, 'a') as f:
+                                f.write(json.dumps({
+                                    'sessionId': 'debug-session',
+                                    'runId': 'run6',
+                                    'hypothesisId': 'Q',
+                                    'location': 'api/views.py:1655',
+                                    'message': 'Masque appliqué à l\'image',
+                                    'data': {
+                                        'z': z, 'x': x, 'y': y,
+                                        'visible_pixels_count': int(visible_pixels),
+                                        'final_image_mode': tile_img.mode
+                                    },
+                                    'timestamp': int(__import__('time').time() * 1000)
+                                }) + '\n')
+                        except: pass
+                        # #endregion
+                
+                # Convertir l'image masquée en PNG
+                output = io.BytesIO()
+                tile_img.save(output, format='PNG')
+                output.seek(0)
+                http_response = HttpResponse(output.read(), content_type='image/png')
+            except Exception as e:
+                # En cas d'erreur lors du masquage, retourner l'image originale
+                import traceback
+                traceback.print_exc()
+                # #region agent log
+                try:
+                    import json
+                    debug_log_path = '/app/.cursor/debug.log'
+                    with open(debug_log_path, 'a') as f:
+                        f.write(json.dumps({
+                            'sessionId': 'debug-session',
+                            'runId': 'run6',
+                            'hypothesisId': 'Q',
+                            'location': 'api/views.py:1675',
+                            'message': 'Erreur lors du masquage, retour image originale',
+                            'data': {
+                                'z': z, 'x': x, 'y': y,
+                                'error': str(e),
+                                'traceback': traceback.format_exc()
+                            },
+                            'timestamp': int(__import__('time').time() * 1000)
+                        }) + '\n')
+                except: pass
+                # #endregion
+                http_response = HttpResponse(
+                    response.content,
+                    content_type=response.headers.get('Content-Type', 'image/png')
+                )
+        else:
+            # Appliquer le dégradé vert-rouge si normalisation activée (sans masquage)
+            # Note: Sans masquage, on applique le dégradé sur toute l'image
+            if normalize and min_val and max_val:
+                try:
+                    from PIL import Image
+                    import io
+                    import numpy as np
+                    
+                    # Charger l'image retournée par titiler
+                    tile_img = Image.open(io.BytesIO(response.content))
+                    
+                    # Titiler retourne une image normalisée (grâce à rescale), mais elle peut être en niveaux de gris (L)
+                    # Convertir en RGB si nécessaire
+                    if tile_img.mode == 'L':
+                        # Image en niveaux de gris, convertir en RGB
+                        tile_img = tile_img.convert('RGB')
+                    elif tile_img.mode not in ['RGB', 'RGBA']:
+                        tile_img = tile_img.convert('RGB')
+                    
+                    # Convertir en numpy array
+                    img_array = np.array(tile_img, dtype=np.float32)
+                    
+                    # Si l'image est en RGB, prendre la moyenne des canaux pour obtenir une valeur normalisée
+                    # (titiler retourne déjà une image normalisée entre 0-255 grâce à rescale)
+                    if len(img_array.shape) == 3 and img_array.shape[2] == 3:
+                        # Image RGB : calculer la moyenne des canaux pour obtenir une valeur normalisée
+                        normalized_values = np.mean(img_array, axis=2) / 255.0
+                    elif len(img_array.shape) == 2:
+                        # Image en niveaux de gris déjà convertie
+                        normalized_values = img_array / 255.0
+                    else:
+                        normalized_values = img_array[:, :, 0] / 255.0
+                    
+                    # Appliquer le dégradé vert-rouge sur les valeurs normalisées
+                    # Créer une nouvelle image RGB avec le dégradé
+                    height, width = normalized_values.shape
+                    rgb_array = np.zeros((height, width, 3), dtype=np.uint8)
+                    
+                    # Appliquer dégradé vert (0) -> jaune -> rouge (1)
+                    # Vert à jaune (0-0.5): R augmente, G=255, B=0
+                    # Jaune à rouge (0.5-1): R=255, G diminue, B=0
+                    mask_low = normalized_values < 0.5
+                    
+                    # Canal R (rouge)
+                    rgb_array[:, :, 0] = np.where(mask_low, (normalized_values * 2 * 255).astype(np.uint8), 255)
+                    # Canal G (vert)
+                    rgb_array[:, :, 1] = np.where(mask_low, 255, ((1 - (normalized_values - 0.5) * 2) * 255).astype(np.uint8))
+                    # Canal B (bleu) - toujours 0
+                    rgb_array[:, :, 2] = 0
+                    
+                    # Convertir back en Image
+                    tile_img = Image.fromarray(rgb_array, mode='RGB')
+                    
+                    # Convertir en PNG
+                    output = io.BytesIO()
+                    tile_img.save(output, format='PNG')
+                    output.seek(0)
+                    http_response = HttpResponse(output.read(), content_type='image/png')
+                except Exception as e:
+                    # En cas d'erreur, retourner l'image originale
+                    import traceback
+                    traceback.print_exc()
+                    http_response = HttpResponse(
+                        response.content,
+                        content_type=response.headers.get('Content-Type', 'image/png')
+                    )
+            else:
+                # Pas de normalisation, retourner l'image originale
+                http_response = HttpResponse(
+                    response.content,
+                    content_type=response.headers.get('Content-Type', 'image/png')
+                )
+        
+        http_response['Cache-Control'] = 'public, max-age=3600'
+        return http_response
+    except requests.RequestException as e:
+        import traceback
+        traceback.print_exc()
+        raise Http404(f"Erreur lors de la récupération de la tuile depuis titiler: {str(e)}")
+
+
+@api_view(['GET'])
+@cache_control(max_age=3600, public=True)
+def tuile_zone_tile_view_old(request, tuile_id, z, x, y):
+    """
+    Ancienne implémentation (désactivée) - Utilise rasterio directement.
+    Conservée pour référence.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    import rasterio
+    from rasterio.windows import from_bounds
+    from rasterio.warp import transform_bounds
+    import mercantile
+    
+    try:
+        tuile = TuileZone.objects.select_related('zone').get(pk=tuile_id)
+    except TuileZone.DoesNotExist:
+        raise Http404("Tuile non trouvée")
+    
+    if not tuile.fichier:
+        raise Http404("Fichier de tuile non disponible")
+    
+    try:
+        # Récupérer les paramètres
+        normalize = request.query_params.get('normalize', 'false').lower() == 'true'
+        min_val = request.query_params.get('min')
+        max_val = request.query_params.get('max')
+        mask_parcelles = request.query_params.get('mask_parcelles', 'false').lower() == 'true'
+        
+        # Calculer le bbox de la tuile XYZ en WGS84
+        tile_bounds = mercantile.bounds(x, y, z)
+        tile_min_lon, tile_min_lat = tile_bounds.west, tile_bounds.south
+        tile_max_lon, tile_max_lat = tile_bounds.east, tile_bounds.north
+        
+        # Ouvrir le TIFF avec rasterio
+        img_path = tuile.fichier.path
+        file_ext = img_path.lower().split('.')[-1]
+        
+        if file_ext not in ['tif', 'tiff']:
+            # Pour les PNG, retourner une tuile transparente
+            tile_img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+        else:
+            with rasterio.open(img_path) as src:
+                src_crs = src.crs or 'EPSG:4326'
+                
+                # Vérifier que la tuile XYZ intersecte avec le raster
+                src_bounds = src.bounds
+                if (tile_max_lon < src_bounds.left or tile_min_lon > src_bounds.right or 
+                    tile_max_lat < src_bounds.bottom or tile_min_lat > src_bounds.top):
+                    # Pas d'intersection
+                    tile_img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+                else:
+                    try:
+                        from rasterio.warp import reproject, Resampling, calculate_default_transform
+                        from rasterio.transform import from_bounds
+                        
+                        # Créer un transform pour la tuile de sortie (256x256) en WGS84
+                        dst_transform = from_bounds(
+                            tile_min_lon, tile_min_lat, tile_max_lon, tile_max_lat,
+                            256, 256
+                        )
+                        
+                        # Lire les données du raster source
+                        # On lit toute la zone qui pourrait contenir la tuile
+                        src_data = src.read(1)
+                        
+                        # Créer un array de destination
+                        dst_data = np.zeros((256, 256), dtype=src_data.dtype)
+                        
+                        # Reprojeter directement vers la tuile XYZ
+                        reproject(
+                            source=src_data,
+                            destination=dst_data,
+                            src_transform=src.transform,
+                            src_crs=src_crs,
+                            dst_transform=dst_transform,
+                            dst_crs='EPSG:4326',
+                            resampling=Resampling.bilinear
+                        )
+                        
+                        # Normaliser les données si nécessaire
+                        if dst_data.dtype != np.uint8:
+                            img_min, img_max = np.nanmin(dst_data), np.nanmax(dst_data)
+                            if img_max > img_min:
+                                dst_data = ((dst_data - img_min) / (img_max - img_min) * 255).astype(np.uint8)
+                            else:
+                                dst_data = np.zeros_like(dst_data, dtype=np.uint8)
+                        
+                        tile_img = Image.fromarray(dst_data, mode='L')
+                    except Exception as e:
+                        # En cas d'erreur, retourner une tuile transparente
+                        import traceback
+                        traceback.print_exc()
+                        tile_img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+        
+        # Convertir en RGB pour la normalisation
+        if tile_img.mode == 'L':
+            tile_img = tile_img.convert('RGB')
+        
+        # Créer le masque des parcelles si demandé
+        mask_image = None
+        if mask_parcelles:
+            from PIL import ImageDraw
+            import json
+            
+            parcelles = TelepacParcelle.objects.filter(
+                annee=tuile.annee,
+                geometry__intersects=tuile.zone.geometry
+            )
+            
+            if parcelles.exists():
+                mask = Image.new('L', (256, 256), 0)
+                draw = ImageDraw.Draw(mask)
+                lon_range = tile_max_lon - tile_min_lon
+                lat_range = tile_max_lat - tile_min_lat
+                
+                if lon_range > 0 and lat_range > 0:
+                    for parcelle in parcelles:
+                        try:
+                            geojson = json.loads(parcelle.geometry.geojson)
+                            coords = None
+                            if geojson.get('type') == 'Polygon':
+                                coords = geojson['coordinates'][0]
+                            elif geojson.get('type') == 'MultiPolygon' and geojson['coordinates']:
+                                coords = geojson['coordinates'][0][0]
+                            
+                            if coords:
+                                pixel_coords = []
+                                for coord_pair in coords:
+                                    if len(coord_pair) >= 2:
+                                        lon, lat = coord_pair[0], coord_pair[1]
+                                        px = int(round((lon - tile_min_lon) / lon_range * 256))
+                                        py = int(round((tile_max_lat - lat) / lat_range * 256))
+                                        px = max(0, min(255, px))
+                                        py = max(0, min(255, py))
+                                        pixel_coords.append((px, py))
+                                
+                                if len(pixel_coords) >= 3:
+                                    draw.polygon(pixel_coords, fill=255)
+                        except Exception:
+                            continue
+                    
+                    if np.sum(np.array(mask) == 255) > 0:
+                        mask_image = mask
+        
+        # Appliquer la normalisation
+        if normalize and min_val and max_val:
+            try:
+                min_n, max_n = float(min_val), float(max_val)
+                if max_n > min_n:
+                    img_array = np.array(tile_img, dtype=np.float32)
+                    for c in range(3):
+                        channel = img_array[:, :, c]
+                        normalized = np.clip((channel - min_n) / (max_n - min_n), 0, 1)
+                        mask_low = normalized < 0.5
+                        if c == 0:  # R
+                            img_array[:, :, 0] = np.where(mask_low, normalized * 2 * 255, 255)
+                        elif c == 1:  # G
+                            img_array[:, :, 1] = np.where(mask_low, 255, (1 - (normalized - 0.5) * 2) * 255)
+                        elif c == 2:  # B
+                            img_array[:, :, 2] = 0
+                    tile_img = Image.fromarray(np.clip(img_array, 0, 255).astype(np.uint8))
+            except (ValueError, TypeError):
+                pass
+        
+        # Appliquer le masque
+        if mask_image:
+            if tile_img.mode != 'RGBA':
+                tile_img = tile_img.convert('RGBA')
+            alpha = np.array(tile_img.split()[3], dtype=np.float32)
+            mask_arr = np.array(mask_image, dtype=np.float32) / 255.0
+            alpha = (alpha * mask_arr).astype(np.uint8)
+            rgb = tile_img.split()[:3]
+            tile_img = Image.merge('RGBA', rgb + (Image.fromarray(alpha, mode='L'),))
+        
+        # Retourner l'image PNG
+        output = io.BytesIO()
+        tile_img.save(output, format='PNG')
+        output.seek(0)
+        
+        response = HttpResponse(output.read(), content_type='image/png')
+        response['Cache-Control'] = 'public, max-age=3600'
+        return response
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise Http404(f"Erreur lors de la génération de la tuile: {str(e)}")
+
+
+@api_view(['GET'])
+def tuiles_zone_stats_view(request):
+    """
+    Endpoint pour récupérer les statistiques (min/max/moyenne) des tuiles de zone filtrées
+    Utile pour l'histogramme et la normalisation
+    """
+    zone_id = request.query_params.get('zone_id')
+    nom_bande = request.query_params.get('nom_bande')
+    date_exacte = request.query_params.get('date')
+    
+    if not zone_id or not nom_bande:
+        return Response(
+            {'error': 'zone_id et nom_bande sont requis'}, 
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    queryset = TuileZone.objects.only('id', 'nom_bande', 'date_debut', 'date_fin', 'metadata', 'fichier')
+    queryset = queryset.filter(zone_id=zone_id, nom_bande=nom_bande)
+    
+    # Filtrer par date si fournie
+    if date_exacte:
+        from datetime import datetime
+        try:
+            date_obj = datetime.strptime(date_exacte, '%Y-%m-%d').date()
+            queryset = queryset.filter(date_debut=date_obj)
+        except ValueError:
+            return Response(
+                {'error': 'Format de date invalide. Utilisez YYYY-MM-DD'}, 
+                status=status.HTTP_400_BAD_REQUEST
+            )
+    
+    # Calculer les statistiques pour toutes les tuiles
+    all_pixels = []
+    result_stats = []
+    
+    for tuile in queryset:
+        if not tuile.fichier:
+            continue
+            
+        try:
+            import os
+            from django.conf import settings
+            from PIL import Image
+            import numpy as np
+            import rasterio
+            
+            img_path = tuile.fichier.path
+            file_ext = img_path.lower().split('.')[-1]
+            
+            if file_ext in ['tif', 'tiff']:
+                # Utiliser titiler pour obtenir les statistiques au lieu d'ouvrir le fichier directement
+                # Le fichier peut ne pas exister dans le conteneur Django
+                import requests
+                import urllib.parse
+                
+                # Construire l'URL du fichier pour titiler
+                relative_path = img_path[len(str(settings.MEDIA_ROOT)):].lstrip('/')
+                file_url = f"file:///app/media/{relative_path}"
+                titiler_base_url = os.getenv('TITILER_URL', 'http://titiler:8080')
+                
+                # Utiliser l'endpoint statistics de titiler
+                metadata = tuile.metadata or {}
+                bande_index = metadata.get('bande_index')
+                params = {'url': file_url}
+                if bande_index is not None:
+                    params['bidx'] = [bande_index + 1]  # Convertir en 1-based
+                
+                query_string = urllib.parse.urlencode(params, doseq=True)
+                stats_url = f"{titiler_base_url}/cog/statistics?{query_string}"
+                
+                try:
+                    # #region agent log
+                    debug_log_path = '/app/.cursor/debug.log'
+                    try:
+                        import json
+                        with open(debug_log_path, 'a') as f:
+                            f.write(json.dumps({
+                                'sessionId': 'debug-session',
+                                'runId': 'run2',
+                                'hypothesisId': 'F',
+                                'location': 'api/views.py:1723',
+                                'message': 'Appel titiler statistics',
+                                'data': {'stats_url': stats_url, 'tuile_id': tuile.id, 'bande_index': bande_index},
+                                'timestamp': int(__import__('time').time() * 1000)
+                            }) + '\n')
+                    except: pass
+                    # #endregion
+                    
+                    stats_response = requests.get(stats_url, timeout=10)
+                    
+                    # #region agent log
+                    try:
+                        with open(debug_log_path, 'a') as f:
+                            f.write(json.dumps({
+                                'sessionId': 'debug-session',
+                                'runId': 'run2',
+                                'hypothesisId': 'F',
+                                'location': 'api/views.py:1725',
+                                'message': 'Réponse titiler statistics',
+                                'data': {'status_code': stats_response.status_code, 'response_text': stats_response.text[:200] if stats_response.status_code != 200 else 'OK'},
+                                'timestamp': int(__import__('time').time() * 1000)
+                            }) + '\n')
+                    except: pass
+                    # #endregion
+                    
+                    if stats_response.status_code == 200:
+                        stats_data = stats_response.json()
+                        
+                        # #region agent log
+                        try:
+                            with open(debug_log_path, 'a') as f:
+                                f.write(json.dumps({
+                                    'sessionId': 'debug-session',
+                                    'runId': 'run2',
+                                    'hypothesisId': 'F',
+                                    'location': 'api/views.py:1727',
+                                    'message': 'Stats data parsée',
+                                    'data': {'stats_data': stats_data, 'has_b1': 'b1' in stats_data if stats_data else False},
+                                    'timestamp': int(__import__('time').time() * 1000)
+                                }) + '\n')
+                        except: pass
+                        # #endregion
+                        
+                        # Titiler retourne les stats par bande avec la clé correspondant au bidx (b1, b2, b3, etc.)
+                        # Si bidx=3, les stats sont dans 'b3', pas 'b1'
+                        band_key = f'b{bande_index + 1}' if bande_index is not None else 'b1'
+                        if stats_data and band_key in stats_data:
+                            band_stats = stats_data[band_key]
+                            
+                            # Utiliser directement les valeurs de titiler (déjà en float 0-1)
+                            # Les convertir en 0-255 pour la normalisation côté frontend
+                            min_val_raw = band_stats.get('min', 0.0)
+                            max_val_raw = band_stats.get('max', 1.0)
+                            mean_val_raw = band_stats.get('mean', 0.5)
+                            percentile_2_raw = band_stats.get('percentile_2', min_val_raw)
+                            percentile_98_raw = band_stats.get('percentile_98', max_val_raw)
+                            
+                            # Convertir en 0-255 pour la compatibilité avec le reste du code
+                            # Mais garder aussi les valeurs brutes pour le rescale de titiler
+                            min_val = int(min_val_raw * 255)
+                            max_val = int(max_val_raw * 255)
+                            mean_val = int(mean_val_raw * 255)
+                            percentile_2 = int(percentile_2_raw * 255)
+                            percentile_98 = int(percentile_98_raw * 255)
+                            
+                            # Stocker les valeurs brutes dans les métadonnées pour utilisation dans tuile_zone_tile_view
+                            if not metadata:
+                                metadata = {}
+                            # Stocker aussi min/max pour utiliser la plage complète au lieu des percentiles
+                            metadata['min_raw'] = min_val_raw
+                            metadata['max_raw'] = max_val_raw
+                            metadata['percentile_2_raw'] = percentile_2_raw
+                            metadata['percentile_98_raw'] = percentile_98_raw
+                            tuile.metadata = metadata
+                            tuile.save(update_fields=['metadata'])
+                            
+                            # Utiliser les percentiles pour les stats globales
+                            # Créer un échantillon représentatif basé sur les stats réelles
+                            pixel_count = int(band_stats.get('count', 10000))
+                            
+                            # Ajouter les valeurs min, max, percentile_2, percentile_98, et mean pour les stats globales
+                            sample_pixels = [min_val, max_val, percentile_2, percentile_98, mean_val]
+                            # Ajouter quelques valeurs intermédiaires pour une meilleure distribution
+                            for i in range(1, 10):
+                                val = min_val + (max_val - min_val) * i / 10
+                                sample_pixels.append(int(val))
+                            
+                            # Utiliser les percentiles directement pour les stats globales
+                            # Ajouter les valeurs clés pour le calcul des percentiles globaux
+                            all_pixels.extend(sample_pixels * max(1, pixel_count // len(sample_pixels)))
+                            
+                            result_stats.append({
+                                'tuile_id': tuile.id,
+                                'date_debut': tuile.date_debut.isoformat() if tuile.date_debut else None,
+                                'min': min_val,
+                                'max': max_val,
+                                'mean': mean_val,
+                                'pixel_count': pixel_count,
+                                'percentile_2': percentile_2,
+                                'percentile_98': percentile_98
+                            })
+                            continue
+                except Exception as e:
+                    # #region agent log
+                    try:
+                        import json
+                        import traceback
+                        debug_log_path = '/app/.cursor/debug.log'
+                        with open(debug_log_path, 'a') as f:
+                            f.write(json.dumps({
+                                'sessionId': 'debug-session',
+                                'runId': 'run2',
+                                'hypothesisId': 'F',
+                                'location': 'api/views.py:1744',
+                                'message': 'Exception dans stats titiler',
+                                'data': {'error': str(e), 'traceback': traceback.format_exc()[:500]},
+                                'timestamp': int(__import__('time').time() * 1000)
+                            }) + '\n')
+                    except: pass
+                    # #endregion
+                    # Si titiler échoue, continuer sans cette tuile
+                    continue
+                
+                # Fallback: essayer d'ouvrir le fichier directement si disponible
+                if not os.path.exists(img_path):
+                    continue
+                
+                with rasterio.open(img_path) as src:
+                    # Utiliser la bonne bande si spécifiée dans les métadonnées
+                    if bande_index is not None and src.count > 1:
+                        # Lire la bande spécifique (rasterio utilise 1-based indexing)
+                        img_data = src.read(bande_index + 1)
+                    else:
+                        img_data = src.read(1)
+                    # Normaliser si nécessaire
+                    if img_data.dtype != np.uint8:
+                        img_min = np.nanmin(img_data)
+                        img_max = np.nanmax(img_data)
+                        if img_max > img_min:
+                            img_data = ((img_data - img_min) / (img_max - img_min) * 255).astype(np.uint8)
+                        else:
+                            img_data = np.zeros_like(img_data, dtype=np.uint8)
+                    tuile_pixels = img_data.flatten()
+            else:
+                # PNG ou autre format
+                img = Image.open(img_path)
+                img_array = np.array(img)
+                
+                # Si l'image a un canal alpha, ignorer les pixels transparents
+                if len(img_array.shape) == 3:
+                    if img_array.shape[2] == 4:
+                        alpha = img_array[:, :, 3]
+                        valid_mask = alpha > 0
+                        if np.any(valid_mask):
+                            rgb_data = img_array[:, :, :3][valid_mask]
+                            tuile_pixels = np.mean(rgb_data, axis=1).astype(np.uint8)
+                        else:
+                            continue
+                    else:
+                        tuile_pixels = np.mean(img_array, axis=2).astype(np.uint8).flatten()
+                elif len(img_array.shape) == 2:
+                    tuile_pixels = img_array.astype(np.uint8).flatten()
+                else:
+                    continue
+            
+            if tuile_pixels.size > 0:
+                all_pixels.extend(tuile_pixels.tolist())
+                result_stats.append({
+                    'tuile_id': tuile.id,
+                    'date_debut': tuile.date_debut.isoformat() if tuile.date_debut else None,
+                    'min': int(np.min(tuile_pixels)),
+                    'max': int(np.max(tuile_pixels)),
+                    'mean': float(np.mean(tuile_pixels)),
+                    'pixel_count': int(tuile_pixels.size)
+                })
+        except Exception as e:
+            # Ignorer les erreurs pour cette tuile
+            continue
+    
+    # Calculer les stats globales
+    if all_pixels:
+        sorted_pixels = sorted(all_pixels)
+        percentile_2 = sorted_pixels[int(len(sorted_pixels) * 0.02)] if len(sorted_pixels) > 0 else 0
+        percentile_98 = sorted_pixels[int(len(sorted_pixels) * 0.98)] if len(sorted_pixels) > 0 else 255
+        
+        # Si on a des percentiles directement depuis titiler, les utiliser
+        # Sinon calculer depuis les pixels
+        if result_stats and 'percentile_2' in result_stats[0] and 'percentile_98' in result_stats[0]:
+            # Utiliser les percentiles de la première tuile (ou moyenner si plusieurs)
+            percentile_2 = result_stats[0]['percentile_2']
+            percentile_98 = result_stats[0]['percentile_98']
+        
+        return Response({
+            'global': {
+                'min': min(all_pixels),
+                'max': max(all_pixels),
+                'mean': sum(all_pixels) / len(all_pixels),
+                'percentile_2': percentile_2,
+                'percentile_98': percentile_98,
+                'total_pixels': len(all_pixels)
+            },
+            'by_tuile': result_stats,
+            'count': len(result_stats)
+        })
+    else:
         return Response({
             'global': None,
-            'by_bande': [],
+            'by_tuile': [],
             'count': 0
         })
+
+
+@api_view(['GET'])
+def tuiles_zone_minimal_list_view(request):
+    """
+    Endpoint optimisé pour retourner seulement les IDs et bbox des tuiles de zone filtrées
+    Sans pagination pour éviter les appels multiples
+    """
+    zone_id = request.query_params.get('zone_id')
+    nom_bande = request.query_params.get('nom_bande')
+    date_debut = request.query_params.get('date_debut')
+    date_fin = request.query_params.get('date_fin')
+    date_exacte = request.query_params.get('date')  # Date exacte au format YYYY-MM-DD
+    annee = request.query_params.get('annee')
+    
+    if not zone_id or not nom_bande:
+        return Response(
+            {'error': 'zone_id et nom_bande sont requis'}, 
+            status=status.HTTP_400_BAD_REQUEST
+        )
+    
+    queryset = TuileZone.objects.only('id', 'nom_bande', 'date_debut', 'date_fin', 'metadata', 'zone_id', 'annee', 'resolution')
+    queryset = queryset.filter(zone_id=zone_id, nom_bande=nom_bande)
+    
+    if annee:
+        try:
+            annee_int = int(annee)
+            queryset = queryset.filter(annee=annee_int)
+        except ValueError:
+            return Response(
+                {'error': 'Format d\'année invalide'}, 
+                status=status.HTTP_400_BAD_REQUEST
+            )
+    
+    # Si date_exacte est fournie, filtrer par date exacte (jour)
+    if date_exacte:
+        from datetime import datetime
+        try:
+            date_obj = datetime.strptime(date_exacte, '%Y-%m-%d').date()
+            queryset = queryset.filter(date_debut=date_obj)
+        except ValueError:
+            return Response(
+                {'error': 'Format de date invalide. Utilisez YYYY-MM-DD'}, 
+                status=status.HTTP_400_BAD_REQUEST
+            )
+    else:
+        # Sinon, utiliser les filtres de plage
+        if date_debut:
+            queryset = queryset.filter(date_debut__gte=date_debut)
+        if date_fin:
+            queryset = queryset.filter(date_fin__lte=date_fin)
+    
+    # Retourner seulement les données nécessaires
+    result = []
+    for tuile in queryset:
+        metadata = tuile.metadata or {}
+        bbox = metadata.get('bbox')
+        if bbox and isinstance(bbox, list) and len(bbox) == 4:
+            result.append({
+                'id': tuile.id,
+                'nom_bande': tuile.nom_bande,
+                'date_debut': tuile.date_debut.isoformat() if tuile.date_debut else None,
+                'date_fin': tuile.date_fin.isoformat() if tuile.date_fin else None,
+                'annee': tuile.annee,
+                'resolution': tuile.resolution,
+                'metadata': {
+                    'bbox': bbox
+                }
+            })
+    
+    return Response({
+        'results': result,
+        'count': len(result)
+    })
+
+
+class TuileZoneViewSet(viewsets.ReadOnlyModelViewSet):
+    """ViewSet pour les tuiles complètes de zone"""
+    queryset = TuileZone.objects.all()
+    serializer_class = TuileZoneSerializer
+    pagination_class = StandardResultsSetPagination
+
+    def get_serializer_class(self):
+        """Utiliser un serializer minimal si le paramètre 'minimal' est présent"""
+        if self.request.query_params.get('minimal') == 'true':
+            return TuileZoneMinimalSerializer
+        return TuileZoneSerializer
+
+    def get_queryset(self):
+        """Optimiser avec select_related et filtres"""
+        queryset = TuileZone.objects.select_related('zone').all()
+        
+        zone_id = self.request.query_params.get('zone_id')
+        nom_bande = self.request.query_params.get('nom_bande')
+        annee = self.request.query_params.get('annee')
+        date_debut = self.request.query_params.get('date_debut')
+        date_fin = self.request.query_params.get('date_fin')
+        
+        if zone_id:
+            queryset = queryset.filter(zone_id=zone_id)
+        if nom_bande:
+            queryset = queryset.filter(nom_bande=nom_bande)
+        if annee:
+            queryset = queryset.filter(annee=annee)
+        if date_debut:
+            queryset = queryset.filter(date_debut__gte=date_debut)
+        if date_fin:
+            queryset = queryset.filter(date_fin__lte=date_fin)
+        
+        return queryset
+    
+    def list(self, request, *args, **kwargs):
+        """Désactiver la pagination si minimal=true pour éviter les appels multiples"""
+        if request.query_params.get('minimal') == 'true':
+            self.pagination_class = None
+        return super().list(request, *args, **kwargs)
 
 
 class TaskStatusViewSet(viewsets.ViewSet):

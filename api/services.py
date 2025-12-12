@@ -6,6 +6,7 @@ import requests
 import json
 import time
 import warnings
+import hashlib
 from math import isfinite
 from datetime import datetime, timedelta, date
 from django.contrib.gis.geos import GEOSGeometry, MultiPolygon, Polygon
@@ -1024,9 +1025,8 @@ class SentinelHubService:
     def telecharger_toutes_bandes_sentinel(self, geometry, start_date, end_date, resolution=10, save_dir=None, parcelle_geometry=None):
         """
         Télécharge toutes les bandes spectrales disponibles de Sentinel-2 L2A
-        Utilise la résolution optimale pour chaque bande :
-        - 10m pour B02, B03, B04, B08
-        - 20m pour B05, B06, B07, B08A, B11, B12
+        OPTIMISÉ: Combine toutes les bandes (10m + 20m + CLP + SCL) dans une seule requête Sentinel Hub
+        OPTIMISÉ: Cache intelligent pour éviter les re-téléchargements
         
         Args:
             geometry: Géométrie Django (Polygon, etc.)
@@ -1039,7 +1039,7 @@ class SentinelHubService:
         Returns:
             Liste de dictionnaires avec les métadonnées de chaque bande téléchargée
         """
-        print(f"🔵 [telecharger_toutes_bandes_sentinel] Début")
+        print(f"🔵 [telecharger_toutes_bandes_sentinel] Début (OPTIMISÉ)")
         print(f"   Période: {start_date} - {end_date}")
         print(f"   Résolution: {resolution}m")
         print(f"   Save dir: {save_dir}")
@@ -1049,6 +1049,87 @@ class SentinelHubService:
             print(f"❌ [telecharger_toutes_bandes_sentinel] Service non configuré ou SentinelHub non disponible")
             print(f"   is_configured={self.is_configured}, SENTINELHUB_AVAILABLE={SENTINELHUB_AVAILABLE}")
             return []
+        
+        # OPTIMISATION: Cache intelligent - vérifier si un TIFF existe déjà
+        if save_dir:
+            import hashlib
+            import os
+            
+            # Créer un hash de la géométrie + dates + résolution comme clé de cache
+            geometry_wkt = geometry.wkt if hasattr(geometry, 'wkt') else str(geometry)
+            cache_key_data = f"{geometry_wkt}_{start_date}_{end_date}_{resolution}"
+            cache_hash = hashlib.md5(cache_key_data.encode()).hexdigest()
+            
+            # Chercher un TIFF existant avec ce hash dans le nom ou les métadonnées
+            # Format attendu: toutes_bandes_{resolution}m_{start_date}_{end_date}.tif
+            tiff_filename = f"toutes_bandes_{resolution}m_{start_date}_{end_date}.tif"
+            tiff_path = os.path.join(save_dir, tiff_filename)
+            
+            if os.path.exists(tiff_path):
+                print(f"✅ [CACHE] TIFF trouvé: {tiff_filename}")
+                print(f"   Réutilisation du fichier existant (évite re-téléchargement)")
+                
+                # Lire les métadonnées du TIFF pour reconstruire les résultats
+                try:
+                    import rasterio
+                    bbox_coords = _extraire_coordonnees_bbox(self.get_bbox_from_geometry(geometry), geometry)
+                    
+                    with rasterio.open(tiff_path) as src:
+                        num_bands = src.count
+                        width = src.width
+                        height = src.height
+                        
+                        # Lire les descriptions des bandes depuis le TIFF
+                        bandes_in_tiff = []
+                        bande_index_map = {}
+                        for i in range(1, num_bands + 1):
+                            desc = src.descriptions[i - 1] if src.descriptions else None
+                            # Extraire le nom de la bande depuis la description (format: "B02 - Blue")
+                            if desc:
+                                band_name = desc.split(' - ')[0].strip()
+                                bandes_in_tiff.append(band_name)
+                                bande_index_map[band_name] = i - 1
+                            else:
+                                # Fallback: utiliser les indices
+                                bandes_in_tiff.append(f"BAND_{i}")
+                                bande_index_map[f"BAND_{i}"] = i - 1
+                    
+                    # Reconstruire les résultats depuis le cache
+                    resultats_combines = []
+                    resultats_combines.append({
+                        'bande': 'ALL',
+                        'nom': f'Toutes les bandes ({resolution}m)',
+                        'file_path': tiff_path,
+                        'bbox': bbox_coords,
+                        'size': (width, height),
+                        'resolution': resolution,
+                        'num_bands': num_bands,
+                        'bandes': bandes_in_tiff,
+                        'bande_index_map': bande_index_map
+                    })
+                    
+                    # Créer des résultats individuels pour chaque bande
+                    for band_name, band_index in bande_index_map.items():
+                        if band_name.startswith('BAND_'):
+                            continue  # Ignorer les bandes sans nom
+                        resultats_combines.append({
+                            'bande': band_name,
+                            'nom': SENTINEL2_BANDS.get(band_name, {}).get('name', band_name),
+                            'resolution_native': SENTINEL2_BANDS.get(band_name, {}).get('resolution', resolution),
+                            'resolution': resolution,
+                            'file_path': tiff_path,
+                            'bbox': bbox_coords,
+                            'size': (width, height),
+                            'bande_index': band_index,
+                            'tiff_file_path': tiff_path
+                        })
+                    
+                    print(f"✅ [CACHE] {len(resultats_combines)} résultat(s) reconstruit(s) depuis le cache")
+                    return resultats_combines
+                except Exception as e:
+                    print(f"⚠️ [CACHE] Erreur lors de la lecture du TIFF en cache: {e}")
+                    print(f"   Téléchargement normal...")
+                    # Continuer avec le téléchargement normal
         
         # Définir les bandes nécessaires pour le modèle ML avec leur résolution optimale
         # Bandes à 10m : B02, B03, B04, B08
@@ -1072,12 +1153,16 @@ class SentinelHubService:
         for band, res in bandes_a_telecharger:
             print(f"  - {band} à {res}m")
         
-        # Grouper les bandes par résolution
-        bandes_par_resolution = {}
-        for band, res in bandes_a_telecharger:
-            if res not in bandes_par_resolution:
-                bandes_par_resolution[res] = []
-            bandes_par_resolution[res].append(band)
+        # Normaliser les noms pour Sentinel Hub (B08A -> B8A)
+        def _sentinel_band_name(band_name):
+            return 'B8A' if band_name == 'B08A' else band_name
+        
+        # Extraire toutes les bandes de réflectance (10m et 20m seront téléchargées à 10m)
+        bandes_refl = [_sentinel_band_name(band) for band, _ in bandes_a_telecharger]
+        
+        # Utiliser la résolution la plus fine (10m) pour télécharger toutes les bandes
+        # Sentinel Hub upscalera automatiquement les bandes 20m à 10m
+        resolution_finale = min(res for _, res in bandes_a_telecharger)
         
         try:
             print(f"🔵 [telecharger_toutes_bandes_sentinel] Création du bbox depuis la géométrie...")
@@ -1088,94 +1173,78 @@ class SentinelHubService:
             
             print(f"✅ [telecharger_toutes_bandes_sentinel] Bbox créé: {bbox}")
             
-            resultats_combines = []
+            # Calculer les dimensions à la résolution finale (10m)
+            bbox_size = bbox_to_dimensions(bbox, resolution=resolution_finale)
             
-            # Télécharger chaque groupe de résolution séparément
-            for res, bandes_group in bandes_par_resolution.items():
-                print(f"\n📥 [telecharger_toutes_bandes_sentinel] Téléchargement des bandes à {res}m: {', '.join(bandes_group)}")
-
-                # Normaliser les noms pour Sentinel Hub (B08A -> B8A)
-                def _sentinel_band_name(band_name):
-                    return 'B8A' if band_name == 'B08A' else band_name
-
-                bandes_group_sh = [_sentinel_band_name(b) for b in bandes_group]
-                
-                # Calculer les dimensions selon la résolution de ce groupe
-                bbox_size = bbox_to_dimensions(bbox, resolution=res)
-                
-                if not isinstance(bbox_size, tuple) or len(bbox_size) != 2:
-                    print(f"Erreur: Dimensions invalides pour résolution {res}m: {bbox_size}")
-                    continue
-                
-                width, height = bbox_size
-                print(f"Dimensions: {width}x{height} pixels (résolution {res}m)")
-                
-                # Ajouter les canaux nuages: CLP (cloud prob) et SCL (scene classification)
-                cloud_channels = ['CLP', 'SCL']
-                bandes_all = bandes_group_sh + cloud_channels
-
-                # APPROCHE: Deux requêtes séparées pour éviter les NaN
-                # 1. Requête pour les bandes de réflectance
-                bandes_js = '["' + '", "'.join(bandes_group_sh) + '"]'
-                
-                evalscript_refl = f"""
-            //VERSION=3
-            function setup() {{
-                return {{
-                    input: [{{
-                        bands: {bandes_js},
-                        units: "REFLECTANCE"
-                    }}],
-                    output: {{
-                            bands: {len(bandes_group_sh)},
-                        sampleType: "FLOAT32"
-                    }}
-                }};
-            }}
+            if not isinstance(bbox_size, tuple) or len(bbox_size) != 2:
+                print(f"Erreur: Dimensions invalides pour résolution {resolution_finale}m: {bbox_size}")
+                return []
             
-                function evaluatePixel(samples) {{
-                    return [
-                        {', '.join([f'samples.{b}' for b in bandes_group_sh])}
-                    ];
-            }}
-            """
+            width, height = bbox_size
+            print(f"Dimensions: {width}x{height} pixels (résolution {resolution_finale}m)")
             
-                # 2. Requête pour CLP/SCL (en DN)
-                cloud_js = '["CLP", "SCL"]'
-                evalscript_clouds = f"""
-                //VERSION=3
-                function setup() {{
-                    return {{
-                        input: [{{
-                            bands: {cloud_js},
-                            units: "DN"
-                        }}],
-                        output: {{
-                            bands: 2,
-                            sampleType: "FLOAT32"
-                        }}
-                    }};
-                }}
-                
-                function evaluatePixel(samples) {{
-                    return [samples.CLP, samples.SCL];
-                }}
-                """
-                
-                # Créer les deux requêtes
-                print(f"🔵 [telecharger_toutes_bandes_sentinel] Création de la requête Sentinel Hub pour les bandes de réflectance...")
-                print(f"   Bbox: {bbox}")
-                print(f"   Dimensions: {width}x{height}")
-                print(f"   Période: {start_date} - {end_date}")
-                print(f"   Bandes: {bandes_group_sh}")
-                
-                request_refl = SentinelHubRequest(
-                    evalscript=evalscript_refl,
+            # OPTIMISATION: Deux requêtes séparées mais exécutées en parallèle pour combiner toutes les bandes
+            # Requête 1: Toutes les bandes de réflectance
+            bandes_refl_js = '["' + '", "'.join(bandes_refl) + '"]'
+            
+            evalscript_refl = f"""
+//VERSION=3
+function setup() {{
+    return {{
+        input: [{{
+            bands: {bandes_refl_js},
+            units: "REFLECTANCE"
+        }}],
+        output: {{
+            bands: {len(bandes_refl)},
+            sampleType: "FLOAT32"
+        }}
+    }};
+}}
+
+function evaluatePixel(samples) {{
+    return [
+        {', '.join([f'samples.{b}' for b in bandes_refl])}
+    ];
+}}
+"""
+            
+            # Requête 2: CLP et SCL en DN
+            evalscript_clouds = f"""
+//VERSION=3
+function setup() {{
+    return {{
+        input: [{{
+            bands: ["CLP", "SCL"],
+            units: "DN"
+        }}],
+        output: {{
+            bands: 2,
+            sampleType: "FLOAT32"
+        }}
+    }};
+}}
+
+function evaluatePixel(samples) {{
+    return [samples.CLP, samples.SCL];
+}}
+"""
+            
+            print(f"🔵 [telecharger_toutes_bandes_sentinel] Création des requêtes Sentinel Hub...")
+            print(f"   Bbox: {bbox}")
+            print(f"   Dimensions: {width}x{height}")
+            print(f"   Période: {start_date} - {end_date}")
+            print(f"   Bandes réflectance: {bandes_refl}")
+            print(f"   Bandes nuages: CLP, SCL")
+            print(f"   Résolution: {resolution_finale}m")
+            
+            request_refl = SentinelHubRequest(
+                evalscript=evalscript_refl,
                 input_data=[
                     SentinelHubRequest.input_data(
                         data_collection=DataCollection.SENTINEL2_L2A,
                         time_interval=(start_date, end_date),
-                            mosaicking_order='mostRecent'
+                        mosaicking_order='mostRecent'
                     )
                 ],
                 responses=[
@@ -1186,471 +1255,275 @@ class SentinelHubService:
                 config=self.config
             )
             
-                request_clouds = SentinelHubRequest(
-                    evalscript=evalscript_clouds,
-                    input_data=[
-                        SentinelHubRequest.input_data(
-                            data_collection=DataCollection.SENTINEL2_L2A,
-                            time_interval=(start_date, end_date),
-                            mosaicking_order='mostRecent'
-                        )
-                    ],
-                    responses=[
-                        SentinelHubRequest.output_response('default', MimeType.TIFF)
-                    ],
-                    bbox=bbox,
-                    size=bbox_size,
-                    config=self.config
-                )
-                
-                # Log des requêtes
-                print(f"Requête Sentinel Hub (réflectance):")
-                print(f"  Dates: {start_date} à {end_date}")
-                print(f"  Bbox: {bbox}")
-                print(f"  Size: {bbox_size}")
-                print(f"  Bandes: {bandes_group_sh}")
-                print(f"  Résolution: {res}m")
-                
-                # Obtenir les données de réflectance
-                def _get_data_refl():
-                    try:
-                        result = request_refl.get_data()
-                        print(f"  ✅ Données réflectance reçues de Sentinel Hub")
-                        return result
-                    except Exception as e:
-                        print(f"  ❌ Erreur lors de la requête réflectance: {e}")
-                        raise
-                
-                print(f"🔵 [telecharger_toutes_bandes_sentinel] Exécution de la requête Sentinel Hub (réflectance)...")
-                data_refl = _executer_avec_retry(_get_data_refl, max_retries=5, initial_delay=3.0, max_delay=120.0)
-                
-                if data_refl is None or not data_refl:
-                    print(f"❌ [telecharger_toutes_bandes_sentinel] Impossible d'obtenir les données réflectance pour la période {start_date} à {end_date} (résolution {res}m)")
-                    print(f"   data_refl type: {type(data_refl)}, valeur: {data_refl}")
-                    continue
-                
-                print(f"✅ [telecharger_toutes_bandes_sentinel] Données réflectance obtenues: type={type(data_refl)}, shape={data_refl.shape if hasattr(data_refl, 'shape') else 'N/A'}")
-                
-                image_data_refl = data_refl[0] if isinstance(data_refl, list) else data_refl
-                
-                if not isinstance(image_data_refl, np.ndarray):
-                    print(f"Format de données réflectance inattendu: {type(image_data_refl)}")
-                    continue
-                
-                # Obtenir les données CLP/SCL
-                print(f"Requête Sentinel Hub (CLP/SCL):")
-                print(f"  Dates: {start_date} à {end_date}")
-                print(f"  Résolution: {res}m")
-                
-                def _get_data_clouds():
-                    try:
-                        result = request_clouds.get_data()
-                        print(f"  ✅ Données CLP/SCL reçues de Sentinel Hub")
-                        return result
-                    except Exception as e:
-                        print(f"  ⚠ Erreur lors de la requête CLP/SCL (continuons sans): {e}")
-                        return None  # Ne pas bloquer si CLP/SCL échoue
-                
-                data_clouds = _executer_avec_retry(_get_data_clouds, max_retries=3, initial_delay=2.0, max_delay=60.0)
-                
-                # Normaliser le format des données réflectance vers (bands, height, width)
-                resultat_normalisation = _normaliser_format_image(image_data_refl, len(bandes_group_sh))
-                if resultat_normalisation is None:
-                    continue
-                
-                image_data_refl_norm, num_bands_refl, actual_height, actual_width = resultat_normalisation
-                
-                # Traiter les données CLP/SCL si disponibles
-                clp_data = None
-                scl_data = None
-                if data_clouds is not None and data_clouds:
-                    image_data_clouds = data_clouds[0] if isinstance(data_clouds, list) else data_clouds
-                    if isinstance(image_data_clouds, np.ndarray):
-                        # Normaliser le format CLP/SCL
-                        resultat_clouds = _normaliser_format_image(image_data_clouds, 2)
-                        if resultat_clouds:
-                            image_data_clouds_norm, num_bands_clouds, h_clouds, w_clouds = resultat_clouds
-                            # Vérifier que les dimensions correspondent
-                            if h_clouds == actual_height and w_clouds == actual_width:
-                                clp_data = image_data_clouds_norm[0, :, :]  # CLP
-                                scl_data = image_data_clouds_norm[1, :, :]  # SCL
-                                # CLP est en 0-100, normaliser à 0-1
-                                clp_data = clp_data / 100.0
-                                print(f"  ✅ CLP/SCL chargés: shape CLP={clp_data.shape}, SCL={scl_data.shape}")
-                            else:
-                                print(f"  ⚠ Dimensions CLP/SCL ne correspondent pas: ({h_clouds}, {w_clouds}) vs ({actual_height}, {actual_width})")
-                
-                # Fusionner les données: réflectance + CLP + SCL
-                if clp_data is not None and scl_data is not None:
-                    # Concaténer les bandes: [réflectance..., CLP, SCL]
-                    image_data = np.concatenate([
-                        image_data_refl_norm,
-                        clp_data[np.newaxis, :, :],
-                        scl_data[np.newaxis, :, :]
-                    ], axis=0)
-                    num_bands = num_bands_refl + 2
-                else:
-                    # Utiliser seulement les données de réflectance
-                    image_data = image_data_refl_norm
-                    num_bands = num_bands_refl
-                
-                # Diagnostic des données reçues
-                print(f"Données Sentinel Hub reçues: shape={image_data.shape}, dtype={image_data.dtype}")
-                if isinstance(image_data, np.ndarray) and image_data.size > 0:
-                    nan_count = np.sum(np.isnan(image_data))
-                    zero_count = np.sum(image_data == 0)
-                    total_pixels = image_data.size
-                    try:
-                        min_val = np.nanmin(image_data)
-                        max_val = np.nanmax(image_data)
-                    except:
-                        min_val = max_val = float('nan')
-                    print(f"  Statistiques brutes: NaN={nan_count}/{total_pixels} ({100*nan_count/total_pixels:.1f}%), "
-                          f"zéro={zero_count}/{total_pixels} ({100*zero_count/total_pixels:.1f}%), "
-                          f"min={min_val:.6f}, max={max_val:.6f}")
-                    
-                    if nan_count == total_pixels:
-                        print(f"  ⚠️ ERREUR CRITIQUE: Toutes les données sont NaN!")
-                        print(f"  Vérifiez que des images Sentinel-2 sont disponibles pour la période {start_date} à {end_date}")
-                        print(f"  Bbox utilisé: {bbox}")
-                        continue
-                
-                print(f"Données reçues (résolution {res}m): {num_bands} bandes, dimensions {actual_width}x{actual_height}")
-                
-                # Obtenir le bbox
-                bbox_coords = _extraire_coordonnees_bbox(bbox, geometry)  # [minx, miny, maxx, maxy]
-                if bbox_coords is None:
-                    print("Erreur: Impossible d'extraire les coordonnées du bbox")
-                    continue
+            request_clouds = SentinelHubRequest(
+                evalscript=evalscript_clouds,
+                input_data=[
+                    SentinelHubRequest.input_data(
+                        data_collection=DataCollection.SENTINEL2_L2A,
+                        time_interval=(start_date, end_date),
+                        mosaicking_order='mostRecent'
+                    )
+                ],
+                responses=[
+                    SentinelHubRequest.output_response('default', MimeType.TIFF)
+                ],
+                bbox=bbox,
+                size=bbox_size,
+                config=self.config
+            )
             
-                if save_dir:
-                    import os
-                    from PIL import Image
-                    import rasterio
-                    from rasterio.transform import from_bounds
-                    
-                    os.makedirs(save_dir, exist_ok=True)
-                    
-                    # Extraire les canaux nuage (si présents)
-                    clp_idx = len(bandes_group)
-                    scl_idx = len(bandes_group) + 1
-                    clp_data = image_data[clp_idx, :, :] if num_bands > clp_idx else None
-                    scl_data = image_data[scl_idx, :, :] if num_bands > scl_idx else None
-                    
-                    print(f"💾 [telecharger_toutes_bandes_sentinel] Sauvegarde des bandes dans {save_dir}")
-                    print(f"   Nombre de bandes à sauvegarder: {len(bandes_group)}")
-                    
-                    # Sauvegarder chaque bande individuellement en PNG (normalisé 0-255)
-                    for idx, (band, band_sh) in enumerate(zip(bandes_group, bandes_group_sh)):
-                        print(f"   📥 Traitement de la bande {band} (index {idx})...")
-                        band_data = image_data[idx, :, :]
-                        
-                        # Statistiques avant normalisation
-                        # Vérifier d'abord les valeurs brutes (y compris 0 et NaN)
-                        total_pixels = band_data.size
-                        nan_count = np.sum(np.isnan(band_data))
-                        zero_count = np.sum(band_data == 0)
-                        positive_count = np.sum(band_data > 0)
-                        negative_count = np.sum(band_data < 0)
-                        
-                        print(f"Bande {band} données brutes: total={total_pixels}, NaN={nan_count}, zéro={zero_count}, "
-                              f"positif={positive_count}, négatif={negative_count}, "
-                              f"min={np.nanmin(band_data):.6f}, max={np.nanmax(band_data):.6f}, "
-                              f"mean={np.nanmean(band_data):.6f}")
-                        
-                        valid_mask = ~np.isnan(band_data) & (band_data >= 0)  # Inclure 0 pour voir toutes les valeurs
-                        if np.any(valid_mask):
-                            min_refl = np.min(band_data[valid_mask])
-                            max_refl = np.max(band_data[valid_mask])
-                            mean_refl = np.mean(band_data[valid_mask])
-                            # Compter les valeurs strictement positives
-                            positive_mask = valid_mask & (band_data > 0)
-                            positive_count_valid = np.sum(positive_mask)
+            # Exécuter les deux requêtes en parallèle
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+            
+            def _get_data_refl():
+                try:
+                    result = request_refl.get_data()
+                    print(f"  ✅ Données réflectance reçues de Sentinel Hub")
+                    return result
+                except Exception as e:
+                    print(f"  ❌ Erreur lors de la requête réflectance: {e}")
+                    raise
+            
+            def _get_data_clouds():
+                try:
+                    result = request_clouds.get_data()
+                    print(f"  ✅ Données CLP/SCL reçues de Sentinel Hub")
+                    return result
+                except Exception as e:
+                    print(f"  ⚠ Erreur lors de la requête CLP/SCL (continuons sans): {e}")
+                    return None  # Ne pas bloquer si CLP/SCL échoue
+            
+            print(f"🔵 [telecharger_toutes_bandes_sentinel] Exécution des requêtes en parallèle...")
+            
+            # Exécuter les deux requêtes en parallèle
+            from concurrent.futures import ThreadPoolExecutor
+            
+            def _execute_refl_with_retry():
+                return _executer_avec_retry(_get_data_refl, max_retries=5, initial_delay=3.0, max_delay=120.0)
+            
+            def _execute_clouds_with_retry():
+                return _executer_avec_retry(_get_data_clouds, max_retries=3, initial_delay=2.0, max_delay=60.0)
+            
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                future_refl = executor.submit(_execute_refl_with_retry)
+                future_clouds = executor.submit(_execute_clouds_with_retry)
+                
+                data_refl = future_refl.result()
+                data_clouds = future_clouds.result()
+            
+            if data_refl is None or not data_refl:
+                print(f"❌ [telecharger_toutes_bandes_sentinel] Impossible d'obtenir les données réflectance pour la période {start_date} à {end_date}")
+                return []
+            
+            print(f"✅ [telecharger_toutes_bandes_sentinel] Données réflectance obtenues: type={type(data_refl)}, shape={data_refl.shape if hasattr(data_refl, 'shape') else 'N/A'}")
+            
+            image_data_refl = data_refl[0] if isinstance(data_refl, list) else data_refl
+            
+            if not isinstance(image_data_refl, np.ndarray):
+                print(f"Format de données réflectance inattendu: {type(image_data_refl)}")
+                return []
+            
+            # Normaliser le format des données réflectance vers (bands, height, width)
+            resultat_normalisation = _normaliser_format_image(image_data_refl, len(bandes_refl))
+            if resultat_normalisation is None:
+                print(f"❌ Erreur lors de la normalisation des données réflectance")
+                return []
+            
+            image_data_refl_norm, num_bands_refl, actual_height, actual_width = resultat_normalisation
+            
+            # Traiter les données CLP/SCL si disponibles
+            clp_data = None
+            scl_data = None
+            if data_clouds is not None and data_clouds:
+                image_data_clouds = data_clouds[0] if isinstance(data_clouds, list) else data_clouds
+                if isinstance(image_data_clouds, np.ndarray):
+                    # Normaliser le format CLP/SCL
+                    resultat_clouds = _normaliser_format_image(image_data_clouds, 2)
+                    if resultat_clouds:
+                        image_data_clouds_norm, num_bands_clouds, h_clouds, w_clouds = resultat_clouds
+                        # Vérifier que les dimensions correspondent
+                        if h_clouds == actual_height and w_clouds == actual_width:
+                            clp_data = image_data_clouds_norm[0, :, :]  # CLP
+                            scl_data = image_data_clouds_norm[1, :, :]  # SCL
+                            # CLP est en 0-100, normaliser à 0-1
+                            clp_data = clp_data / 100.0
+                            print(f"  ✅ CLP/SCL extraits: shape CLP={clp_data.shape}, SCL={scl_data.shape}")
                         else:
-                            min_refl = max_refl = mean_refl = 0.0
-                            positive_count_valid = 0
-                        
-                        if positive_count_valid == 0:
-                            print(f"⚠️ Bande {band}: AUCUNE valeur positive dans les données Sentinel Hub!")
-                            # Essayer de sauvegarder quand même pour debug (peut-être que c'est normal pour certaines zones)
-                        
-                        # Normaliser les valeurs de réflectance (0-1) vers 0-255
-                        # Appliquer un gain pour améliorer la visibilité
-                        gain = 3.0
-                        # Remplacer NaN par 0 pour la normalisation
-                        band_data_clean = np.where(np.isnan(band_data), 0, band_data)
-                        normalized = np.clip(band_data_clean * gain * 255, 0, 255).astype(np.uint8)
-                        
-                        # Statistiques après normalisation
-                        valid_norm = normalized[valid_mask] if np.any(valid_mask) else normalized
-                        min_norm = int(np.min(valid_norm)) if valid_norm.size > 0 else 0
-                        max_norm = int(np.max(valid_norm)) if valid_norm.size > 0 else 0
-                        mean_norm = float(np.mean(valid_norm)) if valid_norm.size > 0 else 0.0
-                        
-                        print(f"Bande {band}: réflectance min={min_refl:.4f}, max={max_refl:.4f}, moy={mean_refl:.4f} -> normalisé min={min_norm}, max={max_norm}, moy={mean_norm:.1f}")
-
-                        # IMPORTANT: Calculer les cloud_ratio APRÈS découpage si parcelle_geometry est fourni
-                        # Sinon, calculer sur toute la zone
-                        cloud_ratio_clp = None
-                        cloud_ratio_scl = None
-                        
-                        # Si on a une géométrie de parcelle, découper d'abord CLP/SCL puis calculer
-                        if parcelle_geometry and clp_data is not None and clp_data.size > 0:
-                            try:
-                                # Créer un masque pour la parcelle sur CLP
-                                minx, miny, maxx, maxy = bbox_coords
-                                height_clp, width_clp = clp_data.shape
-                                
-                                if SHAPELY_AVAILABLE:
-                                    from shapely.geometry import shape
-                                    from PIL import Image, ImageDraw
-                                    
-                                    geojson_geom = json.loads(parcelle_geometry.geojson)
-                                    geom_shapely = shape(geojson_geom)
-                                    
-                                    # Créer un masque pour la parcelle
-                                    mask_img = Image.new('L', (width_clp, height_clp), 0)
-                                    draw = ImageDraw.Draw(mask_img)
-                                    
-                                    if geom_shapely.geom_type == 'Polygon':
-                                        exterior_coords = geom_shapely.exterior.coords
-                                        pixel_coords = []
-                                        for lon, lat in exterior_coords:
-                                            x = int(((lon - minx) / (maxx - minx)) * width_clp)
-                                            y = int(((maxy - lat) / (maxy - miny)) * height_clp)
-                                            pixel_coords.append((x, y))
-                                        draw.polygon(pixel_coords, fill=255)
-                                    
-                                    mask_array = np.array(mask_img, dtype=np.uint8)
-                                    clp_masked = np.where(mask_array == 255, clp_data, np.nan)
-                                    clp_valid = clp_masked[~np.isnan(clp_masked)]
-                                    if clp_valid.size > 0:
-                                        cloud_ratio_clp = float(np.mean(clp_valid >= 0.4))
-                                        print(f"  Cloud ratio CLP (parcelle): {cloud_ratio_clp:.2%} (seuil 0.4)")
-                            except Exception as e:
-                                print(f"⚠️ Erreur lors du calcul CLP découpé: {e}")
-                                # Fallback: calculer sur toute la zone
-                                if clp_data.size > 0:
-                                    cloud_ratio_clp = float(np.mean(clp_data >= 0.4))
-                                    print(f"  Cloud ratio CLP (zone, fallback): {cloud_ratio_clp:.2%}")
-                        elif clp_data is not None and clp_data.size > 0:
-                            # Pas de découpage, calculer sur toute la zone
-                            cloud_ratio_clp = float(np.mean(clp_data >= 0.4))
-                            print(f"  Cloud ratio CLP (zone): {cloud_ratio_clp:.2%} (seuil 0.4)")
-                        
-                        if parcelle_geometry and scl_data is not None and scl_data.size > 0:
-                            try:
-                                # Créer un masque pour la parcelle sur SCL
-                                minx, miny, maxx, maxy = bbox_coords
-                                height_scl, width_scl = scl_data.shape
-                                
-                                if SHAPELY_AVAILABLE:
-                                    from shapely.geometry import shape
-                                    from PIL import Image, ImageDraw
-                                    
-                                    geojson_geom = json.loads(parcelle_geometry.geojson)
-                                    geom_shapely = shape(geojson_geom)
-                                    
-                                    # Créer un masque pour la parcelle
-                                    mask_img = Image.new('L', (width_scl, height_scl), 0)
-                                    draw = ImageDraw.Draw(mask_img)
-                                    
-                                    if geom_shapely.geom_type == 'Polygon':
-                                        exterior_coords = geom_shapely.exterior.coords
-                                        pixel_coords = []
-                                        for lon, lat in exterior_coords:
-                                            x = int(((lon - minx) / (maxx - minx)) * width_scl)
-                                            y = int(((maxy - lat) / (maxy - miny)) * height_scl)
-                                            pixel_coords.append((x, y))
-                                        draw.polygon(pixel_coords, fill=255)
-                                    
-                                    mask_array = np.array(mask_img, dtype=np.uint8)
-                                    scl_masked = np.where(mask_array == 255, scl_data.astype(np.int32), -1)
-                                    scl_valid = scl_masked[scl_masked >= 0]
-                                    if scl_valid.size > 0:
-                                        scl_mask_clouds = np.isin(scl_valid, [3, 8, 9, 10, 11])
-                                        cloud_ratio_scl = float(np.mean(scl_mask_clouds))
-                                        print(f"  Cloud ratio SCL (parcelle): {cloud_ratio_scl:.2%} (classes nuages)")
-                            except Exception as e:
-                                print(f"⚠️ Erreur lors du calcul SCL découpé: {e}")
-                                # Fallback: calculer sur toute la zone
-                                if scl_data.size > 0:
-                                    scl_mask = np.isin(scl_data.astype(np.int32), [3, 8, 9, 10, 11])
-                                    cloud_ratio_scl = float(np.mean(scl_mask))
-                                    print(f"  Cloud ratio SCL (zone, fallback): {cloud_ratio_scl:.2%}")
-                        elif scl_data is not None and scl_data.size > 0:
-                            # Pas de découpage, calculer sur toute la zone
-                            scl_mask = np.isin(scl_data.astype(np.int32), [3, 8, 9, 10, 11])
-                            cloud_ratio_scl = float(np.mean(scl_mask))
-                            print(f"  Cloud ratio SCL (zone): {cloud_ratio_scl:.2%} (classes nuages)")
-                        
-                        # Nom de fichier pour cette bande
-                        band_filename = f"bande_{band}_{start_date}_{end_date}.png"
-                        band_path = os.path.join(save_dir, band_filename)
-                        print(f"      💾 Sauvegarde de la bande {band} vers {band_path}")
-                        
-                        # Vérifier les valeurs avant découpage
-                        if np.any(valid_mask):
-                            print(f"Bande {band} AVANT découpage: shape={normalized.shape}, "
-                                  f"min={min_norm}, max={max_norm}, moy={mean_norm:.1f}, "
-                                  f"pixels non-nuls={np.sum(normalized > 0)}/{normalized.size}")
+                            print(f"  ⚠ Dimensions CLP/SCL ne correspondent pas: ({h_clouds}, {w_clouds}) vs ({actual_height}, {actual_width})")
+            
+            # Fusionner les données: réflectance + CLP + SCL
+            if clp_data is not None and scl_data is not None:
+                # Concaténer les bandes: [réflectance..., CLP, SCL]
+                image_data_norm = np.concatenate([
+                    image_data_refl_norm,
+                    clp_data[np.newaxis, :, :],
+                    scl_data[np.newaxis, :, :]
+                ], axis=0)
+                num_bands_actual = num_bands_refl + 2
+            else:
+                # Utiliser seulement les données de réflectance
+                image_data_norm = image_data_refl_norm
+                num_bands_actual = num_bands_refl
+            
+            # Calculer les cloud ratios
+            cloud_ratio_clp = None
+            cloud_ratio_scl = None
+            
+            if clp_data is not None and clp_data.size > 0:
+                if parcelle_geometry:
+                    # Calculer sur la parcelle découpée (sera fait plus tard lors du découpage)
+                    pass
+                else:
+                    cloud_ratio_clp = float(np.mean(clp_data >= 0.4))
+                    print(f"  Cloud ratio CLP (zone): {cloud_ratio_clp:.2%} (seuil 0.4)")
+            
+            if scl_data is not None and scl_data.size > 0:
+                if parcelle_geometry:
+                    # Calculer sur la parcelle découpée (sera fait plus tard lors du découpage)
+                    pass
+                else:
+                    scl_mask = np.isin(scl_data.astype(np.int32), [3, 8, 9, 10, 11])
+                    cloud_ratio_scl = float(np.mean(scl_mask))
+                    print(f"  Cloud ratio SCL (zone): {cloud_ratio_scl:.2%} (classes nuages)")
+            
+            print(f"Données reçues: {num_bands_actual} bandes, dimensions {actual_width}x{actual_height}")
+            
+            # Obtenir le bbox
+            bbox_coords = _extraire_coordonnees_bbox(bbox, geometry)  # [minx, miny, maxx, maxy]
+            if bbox_coords is None:
+                print("Erreur: Impossible d'extraire les coordonnées du bbox")
+                return []
+            
+            resultats_combines = []
+            
+            if save_dir:
+                import os
+                import rasterio
+                from rasterio.transform import from_bounds
+                
+                os.makedirs(save_dir, exist_ok=True)
+                
+                print(f"💾 [telecharger_toutes_bandes_sentinel] Sauvegarde du TIFF multi-bandes dans {save_dir}")
+                
+                # Créer le mapping des bandes dans le TIFF
+                bandes_in_tiff = bandes_refl + ['CLP', 'SCL']
+                bande_index_map = {}  # Mapping nom_bande -> index dans le TIFF
+                for idx, band_sh in enumerate(bandes_refl):
+                    # Trouver le nom original de la bande
+                    band_original = None
+                    for band, _ in bandes_a_telecharger:
+                        if _sentinel_band_name(band) == band_sh:
+                            band_original = band
+                            break
+                    if band_original:
+                        bande_index_map[band_original] = idx
+                bande_index_map['CLP'] = len(bandes_refl)
+                bande_index_map['SCL'] = len(bandes_refl) + 1
+                
+                # Sauvegarder le TIFF multi-bandes
+                tiff_filename = f"toutes_bandes_{resolution_finale}m_{start_date}_{end_date}.tif"
+                tiff_path = os.path.join(save_dir, tiff_filename)
+                
+                # Créer le transform pour le géoréférencement
+                minx, miny, maxx, maxy = bbox_coords
+                transform = from_bounds(minx, miny, maxx, maxy, actual_width, actual_height)
+                
+                # Sauvegarder en TIFF avec géoréférencement
+                with rasterio.open(
+                    tiff_path,
+                    'w',
+                    driver='GTiff',
+                    height=actual_height,
+                    width=actual_width,
+                    count=num_bands_actual,
+                    dtype=image_data_norm.dtype,
+                    crs='EPSG:4326',
+                    transform=transform,
+                    compress='lzw'
+                ) as dst:
+                    for idx, band_name in enumerate(bandes_in_tiff):
+                        dst.write(image_data_norm[idx, :, :], idx + 1)
+                        if band_name in SENTINEL2_BANDS:
+                            desc = f"{band_name} - {SENTINEL2_BANDS[band_name]['name']}"
+                        elif band_name == 'CLP':
+                            desc = "CLP - Cloud probability"
+                        elif band_name == 'SCL':
+                            desc = "SCL - Scene classification"
                         else:
-                            print(f"⚠️ Bande {band}: AUCUNE valeur valide avant découpage!")
-                        
-                        # Si on a la géométrie de la parcelle, découper l'image
-                        # MAIS seulement si on a des données valides
-                        image_saved = False
-                        if parcelle_geometry and positive_count_valid > 0:
-                            clipped_path = self._decouper_image_parcelle(
-                                normalized, bbox_coords, parcelle_geometry, band_path
-                            )
-                            if clipped_path:
-                                band_path = clipped_path
-                                image_saved = True
-                                print(f"Bande {band} découpée et sauvegardée: {band_path}")
-                            else:
-                                print(f"⚠️ Échec du découpage pour la bande {band}, sauvegarde sans découpage")
-                        elif parcelle_geometry and positive_count_valid == 0:
-                            print(f"⚠️ Pas de découpage pour la bande {band}: aucune valeur positive dans les données")
-                        
-                        # Sauvegarder l'image si elle n'a pas déjà été sauvegardée
-                        if not image_saved:
-                            try:
-                                img = Image.fromarray(normalized, 'L')  # Mode L = grayscale
-                                img.save(band_path, format='PNG')
-                                print(f"      ✅ Bande {band} sauvegardée (sans découpage): {band_path}")
-                                print(f"         Taille fichier: {os.path.getsize(band_path) if os.path.exists(band_path) else 0} octets")
-                            except Exception as e:
-                                print(f"      ❌ Erreur lors de la sauvegarde de la bande {band}: {e}")
-                                import traceback
-                                traceback.print_exc()
-                                continue
-                        
-                        resultat_bande = {
+                            desc = band_name
+                        dst.set_band_description(idx + 1, desc)
+                
+                print(f"✅ Fichier TIFF multi-bandes sauvegardé: {tiff_path}")
+                
+                # Créer un résultat pour le TIFF avec métadonnées
+                resultats_combines.append({
+                    'bande': 'ALL',
+                    'nom': f'Toutes les bandes ({resolution_finale}m)',
+                    'file_path': tiff_path,
+                    'bbox': bbox_coords,
+                    'size': (actual_width, actual_height),
+                    'resolution': resolution_finale,
+                    'num_bands': num_bands_actual,
+                    'bandes': bandes_in_tiff,
+                    'bande_index_map': bande_index_map,  # Mapping pour retrouver l'index de chaque bande
+                    'cloud_ratio': cloud_ratio_clp if cloud_ratio_clp is not None else cloud_ratio_scl,
+                    'cloud_ratio_clp': cloud_ratio_clp,
+                    'cloud_ratio_scl': cloud_ratio_scl
+                })
+                
+                # Créer des résultats individuels pour chaque bande (référençant le TIFF)
+                for band, res_optimale in bandes_a_telecharger:
+                    band_index = bande_index_map.get(band)
+                    if band_index is not None:
+                        resultats_combines.append({
                             'bande': band,
                             'nom': SENTINEL2_BANDS[band]['name'],
-                            'resolution_native': SENTINEL2_BANDS[band]['resolution'],
-                            'file_path': band_path,
+                            'resolution_native': res_optimale,
+                            'resolution': resolution_finale,  # Résolution effective du TIFF
+                            'file_path': tiff_path,  # Référence au TIFF
                             'bbox': bbox_coords,
                             'size': (actual_width, actual_height),
-                            'resolution': res,  # Utiliser la résolution de ce groupe
+                            'bande_index': band_index,  # Index dans le TIFF
+                            'tiff_file_path': tiff_path,  # Chemin du TIFF
                             'cloud_ratio': cloud_ratio_clp if cloud_ratio_clp is not None else cloud_ratio_scl,
                             'cloud_ratio_clp': cloud_ratio_clp,
                             'cloud_ratio_scl': cloud_ratio_scl
-                        }
-                        
-                        # Vérifier que le fichier existe avant d'ajouter au résultat
-                        if os.path.exists(band_path):
-                            resultats_combines.append(resultat_bande)
-                            print(f"      ✅ Bande {band} ajoutée aux résultats (fichier existe)")
-                        else:
-                            print(f"      ⚠️ Bande {band} NON ajoutée aux résultats (fichier n'existe pas: {band_path})")
-
-                    # Sauvegarder une visualisation CLP si disponible
-                    if clp_data is not None:
-                        clp_norm = np.clip(clp_data * 255, 0, 255).astype(np.uint8)
-                        clp_filename = f"clp_{start_date}_{end_date}.png"
-                        clp_path = os.path.join(save_dir, clp_filename)
-                        image_saved = False
-                        if parcelle_geometry:
-                            clipped_path = self._decouper_image_parcelle(
-                                clp_norm, bbox_coords, parcelle_geometry, clp_path
-                            )
-                            if clipped_path:
-                                clp_path = clipped_path
-                                image_saved = True
-                        if not image_saved:
-                            img_clp = Image.fromarray(clp_norm, 'L')
-                            img_clp.save(clp_path, format='PNG')
-                        resultats_combines.append({
-                            'bande': 'CLP',
-                            'nom': SENTINEL2_BANDS['CLP']['name'],
-                            'resolution_native': res,
-                            'file_path': clp_path,
-                            'bbox': bbox_coords,
-                            'size': (actual_width, actual_height),
-                            'resolution': res,
-                            'cloud_ratio': cloud_ratio_clp,
-                            'cloud_ratio_clp': cloud_ratio_clp,
-                            'cloud_ratio_scl': cloud_ratio_scl
                         })
-
-                    # Sauvegarder une visualisation SCL si disponible
-                    if scl_data is not None:
-                        scl_norm = np.clip(scl_data * 20, 0, 255).astype(np.uint8)  # étirer pour visualisation
-                        scl_filename = f"scl_{start_date}_{end_date}.png"
-                        scl_path = os.path.join(save_dir, scl_filename)
-                        image_saved = False
-                        if parcelle_geometry:
-                            clipped_path = self._decouper_image_parcelle(
-                                scl_norm, bbox_coords, parcelle_geometry, scl_path
-                            )
-                            if clipped_path:
-                                scl_path = clipped_path
-                                image_saved = True
-                        if not image_saved:
-                            img_scl = Image.fromarray(scl_norm, 'L')
-                            img_scl.save(scl_path, format='PNG')
-                        resultats_combines.append({
-                            'bande': 'SCL',
-                            'nom': SENTINEL2_BANDS['SCL']['name'],
-                            'resolution_native': res,
-                            'file_path': scl_path,
-                            'bbox': bbox_coords,
-                            'size': (actual_width, actual_height),
-                            'resolution': res,
-                            'cloud_ratio': cloud_ratio_scl,
-                            'cloud_ratio_clp': cloud_ratio_clp,
-                            'cloud_ratio_scl': cloud_ratio_scl
-                        })
-                    
-                    # Sauvegarder aussi un fichier TIFF multi-bandes avec toutes les bandes de ce groupe
-                    tiff_filename = f"toutes_bandes_{res}m_{start_date}_{end_date}.tif"
-                    tiff_path = os.path.join(save_dir, tiff_filename)
-                    
-                    # Créer le transform pour le géoréférencement
-                    minx, miny, maxx, maxy = bbox_coords
-                    transform = from_bounds(minx, miny, maxx, maxy, actual_width, actual_height)
-                    
-                    # Sauvegarder en TIFF avec géoréférencement (inclut bandes + CLP + SCL)
-                    with rasterio.open(
-                        tiff_path,
-                        'w',
-                        driver='GTiff',
-                        height=actual_height,
-                        width=actual_width,
-                        count=num_bands,
-                        dtype=image_data.dtype,
-                        crs='EPSG:4326',
-                        transform=transform,
-                        compress='lzw'
-                    ) as dst:
-                        for idx, band_name in enumerate(bandes_all):
-                            dst.write(image_data[idx, :, :], idx + 1)
-                            if band_name in SENTINEL2_BANDS:
-                                desc = f"{band_name} - {SENTINEL2_BANDS[band_name]['name']}"
-                            elif band_name == 'CLP':
-                                desc = "CLP - Cloud probability"
-                            elif band_name == 'SCL':
-                                desc = "SCL - Scene classification"
-                            else:
-                                desc = band_name
-                            dst.set_band_description(idx + 1, desc)
-                    
-                    print(f"Fichier TIFF multi-bandes sauvegardé (résolution {res}m): {tiff_path}")
-                    
+                
+                # Ajouter CLP et SCL comme résultats individuels
+                if clp_data is not None:
                     resultats_combines.append({
-                        'bande': 'ALL',
-                        'nom': f'Toutes les bandes ({res}m)',
+                        'bande': 'CLP',
+                        'nom': SENTINEL2_BANDS['CLP']['name'],
+                        'resolution_native': resolution_finale,
+                        'resolution': resolution_finale,
                         'file_path': tiff_path,
                         'bbox': bbox_coords,
                         'size': (actual_width, actual_height),
-                        'resolution': res,
-                        'num_bands': num_bands,
-                        'bandes': bandes_all
+                        'bande_index': len(bandes_refl),
+                        'tiff_file_path': tiff_path,
+                        'cloud_ratio': cloud_ratio_clp,
+                        'cloud_ratio_clp': cloud_ratio_clp,
+                        'cloud_ratio_scl': cloud_ratio_scl
+                    })
+                
+                if scl_data is not None:
+                    resultats_combines.append({
+                        'bande': 'SCL',
+                        'nom': SENTINEL2_BANDS['SCL']['name'],
+                        'resolution_native': resolution_finale,
+                        'resolution': resolution_finale,
+                        'file_path': tiff_path,
+                        'bbox': bbox_coords,
+                        'size': (actual_width, actual_height),
+                        'bande_index': len(bandes_refl) + 1,
+                        'tiff_file_path': tiff_path,
+                        'cloud_ratio': cloud_ratio_scl,
+                        'cloud_ratio_clp': cloud_ratio_clp,
+                        'cloud_ratio_scl': cloud_ratio_scl
                     })
             
-            print(f"✅ [telecharger_toutes_bandes_sentinel] Téléchargement terminé: {len(resultats_combines)} bande(s) téléchargée(s)")
+            print(f"✅ [telecharger_toutes_bandes_sentinel] Téléchargement terminé: {len(resultats_combines)} résultat(s)")
             return resultats_combines
             
         except Exception as e:
@@ -2095,6 +1968,56 @@ class CultureIdentificationService:
         # Service de prédiction ML (chargé à la demande)
         self._ml_predictor = None
 
+    # --- Fenêtre temporelle basée sur les Campagnes (semis -> récolte) ---
+    def _safe_date(self, year, month, day):
+        """Remplace l'année en gérant les années non bissextiles."""
+        try:
+            return date(year, month, day)
+        except ValueError:
+            # Ex: 29 février -> 28 février
+            if month == 2 and day == 29:
+                return date(year, 2, 28)
+            raise
+
+    def _get_campagne_window(self, annee):
+        """
+        Calcule la fenêtre de téléchargement:
+        - début: min semis (année annee-1)
+        - fin: max récolte (année annee+1)
+        Si aucune campagne: année civile.
+        """
+        campagnes = list(Campagne.objects.all())
+        if not campagnes:
+            return date(annee, 1, 1), date(annee, 12, 31)
+
+        # Min semis sur toutes les campagnes (début/fin)
+        semis_dates = []
+        for c in campagnes:
+            semis_dates.append(c.date_semis_debut)
+            semis_dates.append(c.date_semis_fin)
+        semis_min = min(semis_dates)
+
+        # Max récolte sur toutes les campagnes (début/fin)
+        recolte_dates = []
+        for c in campagnes:
+            recolte_dates.append(c.date_recolte_debut)
+            recolte_dates.append(c.date_recolte_fin)
+        recolte_max = max(recolte_dates)
+
+        start = self._safe_date(annee - 1, semis_min.month, semis_min.day)
+        end = self._safe_date(annee + 1, recolte_max.month, recolte_max.day)
+
+        # Ne pas dépasser aujourd'hui pour la fin
+        from datetime import date as _today_date
+        end = min(end, _today_date.today())
+
+        # Sécurité si start > end
+        if start > end:
+            start = date(annee, 1, 1)
+            end = date(annee, 12, 31)
+
+        return start, end
+
     def analyser_zone(self, zone, annee, force=False, utiliser_api=True, resume=False, parcelles_traitees=None, task_callback=None):
         """
         Analyse une zone : trouve les parcelles et les analyse
@@ -2146,7 +2069,10 @@ class CultureIdentificationService:
         print(f"✅ Zone étendue calculée (union de la zone + toutes les parcelles des {len(annees_rpg)} années)")
         
         # Enregistrer toutes les parcelles trouvées pour toutes les années
+        # IMPORTANT: Stocker les objets TelepacParcelle créés pour les utiliser directement
+        parcelles_enregistrees_par_annee = {}  # {annee: [TelepacParcelle, ...]}
         total_parcelles_enregistrees = 0
+        
         for annee_rpg, parcelles_annee in toutes_parcelles_trouvees.items():
             if parcelles_annee:
                 print(f"💾 Enregistrement des parcelles pour l'année {annee_rpg}: {len(parcelles_annee)} parcelle(s)")
@@ -2163,41 +2089,38 @@ class CultureIdentificationService:
                 
                 resultats = self.telepac_service.enregistrer_parcelles_depuis_liste(zone, parcelles_a_enregistrer, forcer_mise_a_jour=False)
                 total_parcelles_enregistrees += resultats.get('total', 0)
-                # IMPORTANT: Mettre à jour toutes_parcelles_trouvees avec les données corrigées
-                # pour que les analyses utilisent les bonnes années
+                
+                # IMPORTANT: Récupérer les objets TelepacParcelle créés/mis à jour
+                # pour les utiliser directement sans avoir à les rechercher
+                parcelles_objets = resultats.get('enregistrees', []) + resultats.get('mises_a_jour', [])
+                parcelles_enregistrees_par_annee[annee_rpg] = parcelles_objets
+                
+                # Mettre à jour toutes_parcelles_trouvees avec les données corrigées
                 toutes_parcelles_trouvees[annee_rpg] = parcelles_a_enregistrer
+                
+                print(f"✅ {len(parcelles_objets)} parcelle(s) enregistrée(s)/mise(s) à jour pour l'année {annee_rpg}")
             else:
                 print(f"⚠️ Aucune parcelle détectée pour l'année {annee_rpg} avant analyse (zone {zone.id})")
+                parcelles_enregistrees_par_annee[annee_rpg] = []
         
         print(f"✅ Total: {total_parcelles_enregistrees} parcelle(s) enregistrée(s) pour toutes les années")
         
         # IMPORTANT: Forcer un commit explicite pour s'assurer que les parcelles sont disponibles
-        from django.db import transaction, connection
+        from django.db import transaction
         transaction.commit()
         
-        # Forcer la fermeture de la connexion pour éviter les problèmes de cache
-        connection.close()
-        
         # Vérifier que les parcelles sont bien disponibles après le commit
-        # Utiliser les données corrigées de toutes_parcelles_trouvees
         for annee_rpg, parcelles_annee in toutes_parcelles_trouvees.items():
             if parcelles_annee:
                 # Vérifier quelques parcelles pour confirmer qu'elles sont bien enregistrées
                 sample_parcelle = parcelles_annee[0]
                 code_sample = sample_parcelle.get('code_parcelle')
                 annee_sample = sample_parcelle.get('annee', annee_rpg)
-                # S'assurer que l'année correspond bien à annee_rpg (données corrigées)
-                if annee_sample != annee_rpg:
-                    print(f"⚠️ Vérification: Année incohérente dans sample_parcelle: {annee_sample} != {annee_rpg}, correction...")
-                    annee_sample = annee_rpg
-                
                 if sample_parcelle.get('source') == 'api_ign':
                     code_unique_sample = f"RPG_{zone.id}_{code_sample}_{annee_sample}"
                 else:
                     code_unique_sample = code_sample
                 
-                # Essayer plusieurs stratégies de recherche
-                parcelle_verif = None
                 try:
                     parcelle_verif = TelepacParcelle.objects.get(
                         code_parcelle=code_unique_sample,
@@ -2205,24 +2128,8 @@ class CultureIdentificationService:
                     )
                     print(f"✅ Vérification: Parcelle {code_unique_sample} (année {annee_sample}) bien enregistrée")
                 except TelepacParcelle.DoesNotExist:
-                    # Essayer avec le code original
-                    try:
-                        parcelle_verif = TelepacParcelle.objects.get(
-                            code_parcelle=code_sample,
-                            annee=annee_sample
-                        )
-                        print(f"✅ Vérification: Parcelle {code_sample} (année {annee_sample}) trouvée avec code original")
-                    except TelepacParcelle.DoesNotExist:
-                        # Chercher toutes les parcelles avec ce code
-                        parcelles_trouvees = TelepacParcelle.objects.filter(code_parcelle__contains=code_sample)
-                        if parcelles_trouvees.exists():
-                            annees_trouvees = [str(p.annee) for p in parcelles_trouvees]
-                            print(f"⚠️ Vérification: Parcelle {code_unique_sample} (année {annee_sample}) NON trouvée après commit!")
-                            print(f"   Mais des parcelles similaires existent avec les années: {', '.join(annees_trouvees)}")
-                            print(f"   Codes trouvés: {[p.code_parcelle for p in parcelles_trouvees[:5]]}")
-                        else:
-                            print(f"⚠️ Vérification: Parcelle {code_unique_sample} (année {annee_sample}) NON trouvée après commit!")
-                            print(f"   Données de la parcelle: {sample_parcelle}")
+                    print(f"⚠️ Vérification: Parcelle {code_unique_sample} (année {annee_sample}) NON trouvée après commit!")
+                    print(f"   Données de la parcelle: {sample_parcelle}")
         
         # Étape 2 et 3 combinées: Télécharger les tuiles et créer les analyses pour chaque année
         print(f"🚀 Étape 2-3: Téléchargement des tuiles et création des analyses pour les {len(annees_rpg)} dernières années")
@@ -2267,47 +2174,31 @@ class CultureIdentificationService:
             print(f"✅ Année {annee_rpg}: {total_tuiles} tuile(s) téléchargée(s) pour {len(resultats_tuiles)} date(s)")
             
             # Créer immédiatement les analyses pour cette année dès que les tuiles sont téléchargées
-            # Utiliser les parcelles de l'année courante pour créer les analyses (pas celles de la dernière année)
-            if parcelles_annee:
-                print(f"📊 Création des analyses pour l'année {annee_rpg}: {len(parcelles_annee)} parcelle(s)")
-                # IMPORTANT: S'assurer que toutes les parcelles ont bien l'année correcte avant de créer les analyses
-                parcelles_pour_analyses = []
-                for p_data in parcelles_annee:
-                    p_data_copy = p_data.copy()
-                    # Forcer l'année à être celle de l'année RPG courante
-                    if p_data_copy.get('annee') != annee_rpg:
-                        print(f"   🔧 Correction de l'année pour parcelle {p_data_copy.get('code_parcelle')}: {p_data_copy.get('annee')} → {annee_rpg}")
-                        p_data_copy['annee'] = annee_rpg
-                    parcelles_pour_analyses.append(p_data_copy)
-                
-                analyses_annee = self._creer_analyses_pour_annee(
-                    zone, annee_rpg, parcelles_pour_analyses, force, resume, parcelles_traitees, task_callback
+            # Utiliser directement les objets TelepacParcelle enregistrés (pas besoin de les rechercher)
+            parcelles_objets_annee = parcelles_enregistrees_par_annee.get(annee_rpg, [])
+            
+            if parcelles_objets_annee:
+                print(f"📊 Création des analyses pour l'année {annee_rpg}: {len(parcelles_objets_annee)} parcelle(s)")
+                analyses_annee = self._creer_analyses_depuis_parcelles(
+                    zone, annee_rpg, parcelles_objets_annee, force, resume, parcelles_traitees, task_callback
                 )
                 analyses.extend(analyses_annee)
                 print(f"✅ Année {annee_rpg}: {len(analyses_annee)} analyse(s) créée(s) ou récupérée(s)")
-            elif annee_rpg > annee and parcelles_derniere_annee:
+            elif annee_rpg > annee:
                 # Pour les années > année de référence sans parcelles propres, créer des analyses avec les parcelles de la dernière année
-                # Marquer ces analyses comme "culture inconnue" car l'année n'a pas de données RPG
-                print(f"📊 Création des analyses pour l'année {annee_rpg} avec les parcelles de {derniere_annee_rpg}: {len(parcelles_derniere_annee)} parcelle(s)")
-                print(f"   ⚠️ Ces analyses seront marquées comme 'culture inconnue' (année {annee_rpg} sans données RPG)")
+                # Utiliser directement les objets TelepacParcelle de la dernière année
+                parcelles_objets_derniere_annee = parcelles_enregistrees_par_annee.get(derniere_annee_rpg, [])
                 
-                # Vérifier que les parcelles ont bien l'année de la dernière année RPG
-                # et les corriger si nécessaire pour éviter les erreurs de recherche
-                parcelles_pour_analyses = []
-                for p_data in parcelles_derniere_annee:
-                    p_data_copy = p_data.copy()
-                    # S'assurer que l'année dans les données correspond à la dernière année RPG
-                    if p_data_copy.get('annee') != derniere_annee_rpg:
-                        print(f"   🔧 Correction de l'année pour parcelle {p_data_copy.get('code_parcelle')}: {p_data_copy.get('annee')} → {derniere_annee_rpg}")
-                        p_data_copy['annee'] = derniere_annee_rpg
-                    parcelles_pour_analyses.append(p_data_copy)
-                
-                analyses_annee = self._creer_analyses_pour_annee(
-                    zone, annee_rpg, parcelles_pour_analyses, force, resume, parcelles_traitees, task_callback,
-                    culture_inconnue=True  # Marquer comme culture inconnue
-                )
-                analyses.extend(analyses_annee)
-                print(f"✅ Année {annee_rpg}: {len(analyses_annee)} analyse(s) créée(s) ou récupérée(s) (culture inconnue)")
+                if parcelles_objets_derniere_annee:
+                    print(f"📊 Création des analyses pour l'année {annee_rpg} avec les parcelles de {derniere_annee_rpg}: {len(parcelles_objets_derniere_annee)} parcelle(s)")
+                    print(f"   ⚠️ Ces analyses seront marquées comme 'culture inconnue' (année {annee_rpg} sans données RPG)")
+                    
+                    analyses_annee = self._creer_analyses_depuis_parcelles(
+                        zone, annee_rpg, parcelles_objets_derniere_annee, force, resume, parcelles_traitees, task_callback,
+                        culture_inconnue=True  # Marquer comme culture inconnue
+                    )
+                    analyses.extend(analyses_annee)
+                    print(f"✅ Année {annee_rpg}: {len(analyses_annee)} analyse(s) créée(s) ou récupérée(s) (culture inconnue)")
         
         # Calculer le total de toutes les tuiles téléchargées
         total_tuiles_toutes_annees = sum(sum(r.values()) for r in resultats_tuiles_toutes_annees.values())
@@ -2399,80 +2290,100 @@ class CultureIdentificationService:
         
         return date_debut_min, date_fin_max
     
-    def _rechercher_parcelle_robuste(self, zone, code_parcelle, annee_parcelle, annee_courante, source='api_ign'):
+    def _creer_analyses_depuis_parcelles(self, zone, annee, parcelles_objets, force=False, resume=False, parcelles_traitees=None, task_callback=None, culture_inconnue=False):
         """
-        Recherche une parcelle de manière robuste en essayant plusieurs stratégies.
+        Crée les objets AnalyseCulture directement depuis les objets TelepacParcelle.
+        Cette méthode évite de rechercher les parcelles dans la base de données.
         
         Args:
             zone: ZoneAnalyse
-            code_parcelle: Code de la parcelle (sans préfixe)
-            annee_parcelle: Année de la parcelle depuis les données
-            annee_courante: Année courante pour laquelle créer l'analyse
-            source: Source de la parcelle ('api_ign' ou autre)
+            annee: Année pour laquelle créer les analyses
+            parcelles_objets: Liste d'objets TelepacParcelle (déjà enregistrés)
+            force: Force la réanalyse même si l'analyse existe déjà
+            resume: Si True, reprend l'analyse là où elle s'est arrêtée
+            parcelles_traitees: Set d'IDs de parcelles déjà traitées (pour reprise)
+            task_callback: Fonction callback pour mettre à jour la progression
+            culture_inconnue: Si True, marque les analyses avec "culture inconnue" (pour années sans RPG)
         
         Returns:
-            TelepacParcelle trouvée ou None
+            Liste des analyses créées ou récupérées
         """
-        # Construire le code unique
-        if source == 'api_ign':
-            code_parcelle_unique = f"RPG_{zone.id}_{code_parcelle}_{annee_parcelle}"
-        else:
-            code_parcelle_unique = code_parcelle
+        analyses = []
         
-        # Stratégies de recherche
-        strategies = [
-            (code_parcelle_unique, annee_parcelle, "code_unique + année_parcelle"),
-            (code_parcelle, annee_parcelle, "code_original + année_parcelle"),
-            (code_parcelle_unique, annee_courante, "code_unique + année_courante"),
-            (code_parcelle, annee_courante, "code_original + année_courante"),
-        ]
+        if not parcelles_objets:
+            return analyses
         
-        for code_recherche, annee_recherche, description in strategies:
-            try:
-                parcelle = TelepacParcelle.objects.get(
-                    code_parcelle=code_recherche,
-                    annee=annee_recherche
-                )
-                print(f"   ✅ Parcelle trouvée avec stratégie: {description} (code={code_recherche}, annee={annee_recherche})")
-                return parcelle
-            except TelepacParcelle.DoesNotExist:
+        # Mettre à jour la progression : étape de traitement des parcelles
+        if task_callback:
+            task_callback('traitement_parcelles', 0, len(parcelles_objets), {'total_parcelles': len(parcelles_objets), 'annee': annee})
+        
+        for idx, parcelle in enumerate(parcelles_objets):
+            # Vérifier si une analyse existe déjà pour cette parcelle
+            analyse_existante = AnalyseCulture.objects.filter(
+                parcelle=parcelle,
+                annee=annee  # Utiliser l'année courante, pas l'année de la parcelle
+            ).first()
+            
+            if analyse_existante and not force:
+                # Une analyse existe déjà et on ne force pas, l'utiliser
+                print(f"✅ Parcelle {parcelle.code_parcelle}: analyse existante trouvée pour l'année {annee}")
+                analyses.append(analyse_existante)
+                if task_callback:
+                    task_callback('traitement_parcelles', idx + 1, len(parcelles_objets), {'annee': annee})
                 continue
+            
+            # Si on reprend une analyse, sauter les parcelles déjà traitées
+            if resume and parcelles_traitees is not None:
+                if parcelle.id in parcelles_traitees:
+                    print(f"⏭️ Parcelle {parcelle.code_parcelle} (ID: {parcelle.id}) déjà traitée, on passe")
+                    if analyse_existante:
+                        analyses.append(analyse_existante)
+                    if task_callback:
+                        task_callback('traitement_parcelles', idx + 1, len(parcelles_objets), {'annee': annee})
+                    continue
+            
+            # Créer ou mettre à jour l'objet AnalyseCulture directement
+            analyse, created = AnalyseCulture.objects.get_or_create(
+                parcelle=parcelle,
+                annee=annee,  # Utiliser l'année courante, pas l'année de la parcelle
+                defaults={'zone': zone}
+            )
+            
+            # Mettre à jour la zone si nécessaire
+            if zone and analyse.zone != zone:
+                analyse.zone = zone
+            
+            # Initialiser avec les données RPG si disponibles
+            if culture_inconnue:
+                # Pour les années sans RPG, marquer comme "culture inconnue"
+                analyse.libelle_culture = "Culture inconnue"
+                analyse.code_culture = None
+                analyse.confiance = None
+                print(f"   ⚠️ Parcelle {parcelle.code_parcelle}: marquée comme culture inconnue (année {annee} sans RPG)")
+            elif parcelle.libelle_culture:
+                # Utiliser les données RPG officielles
+                analyse.libelle_culture = parcelle.libelle_culture
+                analyse.code_culture = parcelle.code_culture
+                analyse.confiance = 1.0  # Confiance maximale car données officielles
+            
+            analyse.save()
+            analyses.append(analyse)
+            
+            # Marquer la parcelle comme traitée dans la progression si resume
+            if task_callback and resume:
+                if not zone.analyse_progress:
+                    zone.analyse_progress = {}
+                if str(annee) not in zone.analyse_progress:
+                    zone.analyse_progress[str(annee)] = {'parcelles_traitees': []}
+                if parcelle.id not in zone.analyse_progress[str(annee)].get('parcelles_traitees', []):
+                    zone.analyse_progress[str(annee)].setdefault('parcelles_traitees', []).append(parcelle.id)
+                    zone.save()
+            
+            # Mettre à jour la progression
+            if task_callback:
+                task_callback('traitement_parcelles', idx + 1, len(parcelles_objets), {'annee': annee})
         
-        # Si toujours pas trouvée, chercher toutes les variantes
-        parcelles_code_unique = TelepacParcelle.objects.filter(code_parcelle=code_parcelle_unique)
-        if parcelles_code_unique.exists():
-            parcelle = parcelles_code_unique.first()
-            print(f"   ✅ Parcelle trouvée avec code_unique (année {parcelle.annee} au lieu de {annee_parcelle})")
-            return parcelle
-        
-        parcelles_code_original = TelepacParcelle.objects.filter(code_parcelle=code_parcelle)
-        if parcelles_code_original.exists():
-            parcelle = parcelles_code_original.first()
-            print(f"   ✅ Parcelle trouvée avec code_original (année {parcelle.annee} au lieu de {annee_parcelle})")
-            return parcelle
-        
-        # Dernière tentative: chercher par code partiel
-        if code_parcelle_unique.startswith('RPG_'):
-            parts = code_parcelle_unique.split('_')
-            if len(parts) >= 4:
-                code_base = parts[-2]
-                parcelles_partiel = TelepacParcelle.objects.filter(code_parcelle__endswith=f'_{code_base}_{annee_parcelle}')
-                if not parcelles_partiel.exists():
-                    parcelles_partiel = TelepacParcelle.objects.filter(code_parcelle__contains=code_base)
-                
-                if parcelles_partiel.exists():
-                    # Prendre celle avec la bonne année si possible
-                    parcelle_candidate = parcelles_partiel.filter(annee=annee_parcelle).first()
-                    if not parcelle_candidate:
-                        parcelle_candidate = parcelles_partiel.filter(annee=annee_courante).first()
-                    if not parcelle_candidate:
-                        parcelle_candidate = parcelles_partiel.first()
-                    
-                    if parcelle_candidate:
-                        print(f"   ✅ Parcelle trouvée avec code partiel '{code_base}' (année {parcelle_candidate.annee})")
-                        return parcelle_candidate
-        
-        return None
+        return analyses
     
     def _creer_analyses_pour_annee(self, zone, annee, parcelles_data, force=False, resume=False, parcelles_traitees=None, task_callback=None, culture_inconnue=False):
         """
@@ -2507,26 +2418,130 @@ class CultureIdentificationService:
                 annee_parcelle = annee
                 print(f"⚠️ Parcelle {code_parcelle} sans année dans les données, utilisation de l'année courante {annee}")
             
-            # Utiliser la fonction de recherche robuste
-            print(f"🔍 Recherche de la parcelle: code={code_parcelle}, annee_parcelle={annee_parcelle}, annee_courante={annee}, source={parcelle_data.get('source')}")
-            parcelle = self._rechercher_parcelle_robuste(
-                zone, code_parcelle, annee_parcelle, annee, source=parcelle_data.get('source', 'api_ign')
-            )
+            # Construire le code unique comme dans enregistrer_parcelles_zone
+            if parcelle_data.get('source') == 'api_ign':
+                code_parcelle_unique = f"RPG_{zone.id}_{code_parcelle}_{annee_parcelle}"
+            else:
+                code_parcelle_unique = code_parcelle
+            
+            # Récupérer la parcelle depuis la base de données (elle a été enregistrée ci-dessus)
+            # Utiliser l'année de la parcelle (annee_parcelle), pas l'année courante (annee)
+            print(f"🔍 Recherche de la parcelle: code={code_parcelle_unique}, annee={annee_parcelle}, source={parcelle_data.get('source')}")
+            parcelle = None
+            
+            # Essayer plusieurs stratégies de recherche
+            strategies = [
+                # Stratégie 1: Code unique exact avec année exacte
+                (code_parcelle_unique, annee_parcelle, "code_unique + année_parcelle"),
+                # Stratégie 2: Code original avec année exacte
+                (code_parcelle, annee_parcelle, "code_original + année_parcelle"),
+                # Stratégie 3: Code unique avec année courante
+                (code_parcelle_unique, annee, "code_unique + année_courante"),
+                # Stratégie 4: Code original avec année courante
+                (code_parcelle, annee, "code_original + année_courante"),
+            ]
+            
+            for code_recherche, annee_recherche, description in strategies:
+                try:
+                    parcelle = TelepacParcelle.objects.get(
+                        code_parcelle=code_recherche,
+                        annee=annee_recherche
+                    )
+                    print(f"   ✅ Parcelle trouvée avec stratégie: {description} (code={code_recherche}, annee={annee_recherche})")
+                    break
+                except TelepacParcelle.DoesNotExist:
+                    continue
+            
+            # Si toujours pas trouvée, chercher toutes les variantes possibles
+            if not parcelle:
+                print(f"   ⚠️ Parcelle non trouvée avec les stratégies standards")
+                # Chercher toutes les parcelles avec ce code unique (toutes années)
+                parcelles_code_unique = TelepacParcelle.objects.filter(code_parcelle=code_parcelle_unique)
+                if parcelles_code_unique.exists():
+                    annees_trouvees = [f"{p.annee}" for p in parcelles_code_unique]
+                    print(f"   📋 Parcelle {code_parcelle_unique} existe avec les années: {', '.join(annees_trouvees)}")
+                    # Prendre la première trouvée
+                    parcelle = parcelles_code_unique.first()
+                    print(f"   ✅ Utilisation de la parcelle trouvée (année {parcelle.annee})")
+                else:
+                    # Chercher avec le code original
+                    parcelles_code_original = TelepacParcelle.objects.filter(code_parcelle=code_parcelle)
+                    if parcelles_code_original.exists():
+                        annees_trouvees = [f"{p.annee}" for p in parcelles_code_original]
+                        print(f"   📋 Parcelle {code_parcelle} existe avec les années: {', '.join(annees_trouvees)}")
+                        # Prendre la première trouvée
+                        parcelle = parcelles_code_original.first()
+                        print(f"   ✅ Utilisation de la parcelle trouvée (année {parcelle.annee})")
+                    else:
+                        # Dernière tentative: chercher par code partiel (sans préfixe RPG_)
+                        if code_parcelle_unique.startswith('RPG_'):
+                            # Extraire le code de base (avant-dernière partie après les underscores)
+                            # Format: RPG_{zone_id}_{code_base}_{annee}
+                            parts = code_parcelle_unique.split('_')
+                            if len(parts) >= 4:
+                                code_base = parts[-2]  # Avant-dernière partie (le code de base, ex: 4741393)
+                                code_sans_prefixe = code_base
+                                print(f"   🔍 Extraction du code de base depuis '{code_parcelle_unique}': '{code_base}'")
+                            else:
+                                # Fallback: essayer de retirer le préfixe RPG_{zone.id}_
+                                code_sans_prefixe = code_parcelle_unique.replace(f'RPG_{zone.id}_', '')
+                                # Si ça contient encore l'année, la retirer
+                                if code_sans_prefixe.endswith(f'_{annee_parcelle}'):
+                                    code_sans_prefixe = code_sans_prefixe[:-len(f'_{annee_parcelle}')]
+                            
+                            # Chercher toutes les parcelles qui contiennent ce code de base
+                            # Essayer d'abord avec le code exact en fin de chaîne
+                            parcelles_partiel = TelepacParcelle.objects.filter(code_parcelle__endswith=f'_{code_sans_prefixe}_{annee_parcelle}')
+                            if not parcelles_partiel.exists():
+                                # Si pas trouvé, chercher avec contains
+                                parcelles_partiel = TelepacParcelle.objects.filter(code_parcelle__contains=code_sans_prefixe)
+                            if parcelles_partiel.exists():
+                                print(f"   📋 Parcelles trouvées avec code partiel '{code_sans_prefixe}': {parcelles_partiel.count()} parcelle(s)")
+                                for p in parcelles_partiel[:10]:  # Afficher les 10 premières
+                                    print(f"      - {p.code_parcelle} (année {p.annee})")
+                                
+                                # Prendre celle qui correspond le mieux (même année si possible)
+                                parcelle_candidate = parcelles_partiel.filter(annee=annee_parcelle).first()
+                                if not parcelle_candidate:
+                                    parcelle_candidate = parcelles_partiel.filter(annee=annee).first()
+                                if not parcelle_candidate:
+                                    # Si aucune avec la bonne année, prendre la première avec le code exact
+                                    parcelle_candidate = parcelles_partiel.filter(code_parcelle__endswith=f'_{code_sans_prefixe}_{annee_parcelle}').first()
+                                if not parcelle_candidate:
+                                    # Dernière tentative: prendre la première trouvée
+                                    parcelle_candidate = parcelles_partiel.first()
+                                
+                                if parcelle_candidate:
+                                    parcelle = parcelle_candidate
+                                    print(f"   ✅ Utilisation de la parcelle {parcelle.code_parcelle} (année {parcelle.annee})")
+                        
+                        if not parcelle:
+                            # Dernière vérification: chercher toutes les parcelles qui contiennent le code de base
+                            code_base = code_parcelle if not code_parcelle.startswith('RPG_') else code_parcelle.split('_')[-1] if '_' in code_parcelle else code_parcelle
+                            parcelles_similaires = TelepacParcelle.objects.filter(code_parcelle__contains=code_base)
+                            if parcelles_similaires.exists():
+                                print(f"   📋 Parcelles similaires trouvées avec code_base '{code_base}': {parcelles_similaires.count()} parcelle(s)")
+                                for p in parcelles_similaires[:10]:  # Afficher les 10 premières
+                                    print(f"      - {p.code_parcelle} (année {p.annee}, zone_id dans code: {'RPG_' in p.code_parcelle})")
+                            
+                            print(f"   ❌ Parcelle {code_parcelle_unique} ou {code_parcelle} n'existe pas dans la base de données")
+                            print(f"   📋 Données de la parcelle: {parcelle_data}")
+                            print(f"   🔍 Zone ID utilisée: {zone.id}, Année recherchée: {annee_parcelle}, Année courante: {annee}")
+                            continue
             
             if not parcelle:
-                print(f"   ❌ Impossible de récupérer la parcelle {code_parcelle} (année {annee_parcelle})")
-                print(f"   📋 Données de la parcelle: {parcelle_data}")
-                print(f"   🔍 Zone ID: {zone.id}, Année recherchée: {annee_parcelle}, Année courante: {annee}")
+                print(f"   ❌ Impossible de récupérer la parcelle {code_parcelle_unique}")
+                print(f"   🔍 Zone ID: {zone.id}, Code parcelle: {code_parcelle}, Année: {annee_parcelle}")
                 continue
             
             # Si on reprend une analyse, sauter les parcelles déjà traitées
             if resume and parcelles_traitees is not None:
                 if parcelle.id in parcelles_traitees:
                     print(f"⏭️ Parcelle {parcelle.code_parcelle} (ID: {parcelle.id}) déjà traitée, on passe")
-                    # Récupérer l'analyse existante avec l'année courante (pas l'année de la parcelle)
+                    # Récupérer l'analyse existante
                     analyse_existante = AnalyseCulture.objects.filter(
                         parcelle=parcelle,
-                        annee=annee  # Utiliser l'année courante, pas l'année de la parcelle
+                        annee=annee_parcelle
                     ).first()
                     if analyse_existante:
                         analyses.append(analyse_existante)
@@ -2922,7 +2937,7 @@ class CultureIdentificationService:
             image_date = image_info['date']
             
             if idx > 0:
-                delay = 0.1
+                delay = 0.01
                 print(f"Attente de {delay}s avant le téléchargement suivant...")
                 time.sleep(delay)
             
@@ -3317,7 +3332,7 @@ class CultureIdentificationService:
             image_date = image_info['date']
             
             if idx > 0:
-                delay = 0.1
+                delay = 0.01
                 print(f"Attente de {delay}s avant le téléchargement suivant...")
                 time.sleep(delay)
             
@@ -3630,12 +3645,8 @@ class CultureIdentificationService:
             return []
         annee = analyse.annee
         
-        # Définir la période pour l'année, plafonnée à aujourd'hui pour couvrir jusqu'à la date courante
-        date_debut_annee = date(annee, 1, 1)
-        from datetime import date as _today_date
-        date_fin_theorique = date(annee, 12, 31)
-        # Ne pas dépasser aujourd'hui si on est sur l'année en cours
-        date_fin_annee = min(date_fin_theorique, _today_date.today())
+        # Période bornée par les campagnes (semis min n-1 -> récolte max n+1)
+        date_debut_annee, date_fin_annee = self._get_campagne_window(annee)
         
         # Lister toutes les images disponibles pour cette année (pas de filtre nuage en amont)
         images_disponibles = self.sentinel_service.lister_images_disponibles(
@@ -3652,6 +3663,74 @@ class CultureIdentificationService:
         bandes_telechargees = []
         import os
         from django.conf import settings
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        
+        # Fonction helper pour télécharger une image
+        def _telecharger_image(image_info_or_periode):
+            """Télécharge les bandes pour une image ou période"""
+            if isinstance(image_info_or_periode, dict) and 'date' in image_info_or_periode:
+                # C'est une image du catalog
+                image_info = image_info_or_periode
+                image_date = image_info['date']
+                date_debut_image = image_date - timedelta(days=1)
+                date_fin_image = image_date + timedelta(days=1)
+                date_debut_str = date_debut_image.strftime('%Y-%m-%d')
+                date_fin_str = date_fin_image.strftime('%Y-%m-%d')
+                date_debut_date = date_debut_image
+                date_fin_date = date_fin_image
+                metadata_extra_base = {
+                    'cloud_cover': image_info.get('cloud_cover'),
+                    'tile_id': image_info.get('tile_id'),
+                    'item_id': image_info.get('item_id')
+                }
+            else:
+                # C'est une période hebdomadaire
+                date_debut, date_fin = image_info_or_periode
+                date_debut_date = date_debut.date() if isinstance(date_debut, datetime) else date_debut
+                date_fin_date = date_fin.date() if isinstance(date_fin, datetime) else date_fin
+                date_debut_str = date_debut_date.strftime('%Y-%m-%d')
+                date_fin_str = date_fin_date.strftime('%Y-%m-%d')
+                image_date = date_debut_date  # Utiliser date_debut comme référence
+                metadata_extra_base = {}
+            
+            try:
+                # Télécharger toutes les bandes pour cette image/période
+                resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
+                    geometry,
+                    date_debut_str,
+                    date_fin_str,
+                    resolution=resolution,
+                    save_dir=save_dir,
+                    parcelle_geometry=parcelle_geometry_for_clipping
+                )
+                
+                # Créer les enregistrements pour chaque bande
+                bandes_crees = []
+                for resultat_bande in resultats_bandes:
+                    if resultat_bande['bande'] == 'ALL':
+                        continue
+                    
+                    metadata_extra = metadata_extra_base.copy()
+                    metadata_extra.update({
+                        'cloud_ratio': resultat_bande.get('cloud_ratio'),
+                        'cloud_ratio_clp': resultat_bande.get('cloud_ratio_clp'),
+                        'cloud_ratio_scl': resultat_bande.get('cloud_ratio_scl')
+                    })
+                    
+                    bande = self._creer_bande_sentinel(
+                        analyse, parcelle, resultat_bande, image_date, image_date, resolution,
+                        metadata_extra=metadata_extra,
+                        geometry=geometry
+                    )
+                    if bande:
+                        bandes_crees.append(bande)
+                
+                return bandes_crees
+            except Exception as e:
+                print(f"❌ Erreur lors du téléchargement pour {date_debut_str}: {e}")
+                import traceback
+                traceback.print_exc()
+                return []
         
         # Si aucune image trouvée via le catalog, utiliser une méthode alternative
         # en téléchargeant par période courte (hebdomadaire) pour couvrir toute l'année
@@ -3660,96 +3739,43 @@ class CultureIdentificationService:
             # Générer les périodes hebdomadaires et les parcourir du plus récent au plus ancien
             periodes = list(reversed(self._generer_periodes_hebdomadaires(annee)))
             
-            for idx, (date_debut, date_fin) in enumerate(periodes):
-                date_debut_date = date_debut.date() if isinstance(date_debut, datetime) else date_debut
-                date_fin_date = date_fin.date() if isinstance(date_fin, datetime) else date_fin
-                
-                # Ajouter un délai entre les téléchargements pour éviter les rate limits
-                # (sauf pour le premier)
-                if idx > 0:
-                    delay = 0.1  # Délai de base de 0.1 secondes entre chaque téléchargement
-                    print(f"Attente de {delay}s avant le téléchargement de la période suivante...")
-                    time.sleep(delay)
-                
-                # Télécharger toutes les bandes pour cette période
-                save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"{code_support}_{annee}")
-                os.makedirs(save_dir, exist_ok=True)
+            save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"{code_support}_{annee}")
+            os.makedirs(save_dir, exist_ok=True)
             
-            resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
-                    geometry,
-                date_debut_date.strftime('%Y-%m-%d'),
-                date_fin_date.strftime('%Y-%m-%d'),
-                resolution=resolution,
-                    save_dir=save_dir,
-                    parcelle_geometry=parcelle_geometry_for_clipping
-            )
-            
-                # Créer un enregistrement pour chaque bande
-            for resultat_bande in resultats_bandes:
-                if resultat_bande['bande'] == 'ALL':
-                    continue
+            # OPTIMISATION: Paralléliser les téléchargements (max 5 threads pour éviter rate limits)
+            print(f"🚀 Parallélisation du téléchargement de {len(periodes)} périodes (max 5 threads)")
+            with ThreadPoolExecutor(max_workers=5) as executor:
+                futures = {executor.submit(_telecharger_image, periode): periode for periode in periodes}
                 
-                    bande = self._creer_bande_sentinel(
-                        analyse, parcelle, resultat_bande, date_debut_date, date_fin_date, resolution,
-                        metadata_extra={
-                            'cloud_ratio': resultat_bande.get('cloud_ratio'),
-                            'cloud_ratio_clp': resultat_bande.get('cloud_ratio_clp'),
-                            'cloud_ratio_scl': resultat_bande.get('cloud_ratio_scl')
-                        },
-                        geometry=geometry
-                    )
-                    if bande:
-                        bandes_telechargees.append(bande)
+                for future in as_completed(futures):
+                    periode = futures[future]
+                    try:
+                        bandes_crees = future.result()
+                        bandes_telechargees.extend(bandes_crees)
+                        print(f"✅ Période {periode[0]} terminée: {len(bandes_crees)} bande(s)")
+                    except Exception as e:
+                        print(f"❌ Erreur pour la période {periode[0]}: {e}")
         else:
-            # Télécharger pour chaque image disponible
-            print(f"Téléchargement des bandes pour {len(images_disponibles)} image(s) disponible(s)")
+            # Télécharger pour chaque image disponible en parallèle
+            print(f"🚀 Parallélisation du téléchargement de {len(images_disponibles)} image(s) (max 5 threads)")
             
             save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"{code_support}_{annee}")
             os.makedirs(save_dir, exist_ok=True)
             
-            for idx, image_info in enumerate(images_disponibles):
-                image_date = image_info['date']
+            # OPTIMISATION: Paralléliser les téléchargements (max 5 threads pour éviter rate limits)
+            with ThreadPoolExecutor(max_workers=5) as executor:
+                futures = {executor.submit(_telecharger_image, image_info): image_info for image_info in images_disponibles}
                 
-                # Ajouter un délai entre les téléchargements pour éviter les rate limits
-                # (sauf pour le premier)
-                if idx > 0:
-                    delay = 0.1  # Délai de base de 2 secondes entre chaque téléchargement
-                    print(f"Attente de {delay}s avant le téléchargement suivant...")
-                    time.sleep(delay)
-                
-                # Utiliser une fenêtre de ±1 jour autour de la date de l'image pour le téléchargement
-                date_debut_image = image_date - timedelta(days=1)
-                date_fin_image = image_date + timedelta(days=1)
-                
-                # Télécharger toutes les bandes pour cette image
-                resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
-                    geometry,
-                    date_debut_image.strftime('%Y-%m-%d'),
-                    date_fin_image.strftime('%Y-%m-%d'),
-                    resolution=resolution,
-                    save_dir=save_dir,
-                    parcelle_geometry=parcelle_geometry_for_clipping
-                )
-                
-                # Créer un enregistrement pour chaque bande avec la date exacte de l'image
-                for resultat_bande in resultats_bandes:
-                    if resultat_bande['bande'] == 'ALL':
-                        continue
-                    
-                    bande = self._creer_bande_sentinel(
-                        analyse, parcelle, resultat_bande, image_date, image_date, resolution,
-                        metadata_extra={
-                            'cloud_cover': image_info.get('cloud_cover'),
-                                       'tile_id': image_info.get('tile_id'),
-                            'item_id': image_info.get('item_id'),
-                            'cloud_ratio': resultat_bande.get('cloud_ratio'),
-                            'cloud_ratio_clp': resultat_bande.get('cloud_ratio_clp'),
-                            'cloud_ratio_scl': resultat_bande.get('cloud_ratio_scl')
-                        },
-                        geometry=geometry
-                    )
-                    if bande:
-                        bandes_telechargees.append(bande)
+                for future in as_completed(futures):
+                    image_info = futures[future]
+                    try:
+                        bandes_crees = future.result()
+                        bandes_telechargees.extend(bandes_crees)
+                        image_date = image_info.get('date', 'N/A')
+                        print(f"✅ Image {image_date} terminée: {len(bandes_crees)} bande(s)")
+                    except Exception as e:
+                        image_date = image_info.get('date', 'N/A')
+                        print(f"❌ Erreur pour l'image {image_date}: {e}")
         
         print(f"Total: {len(bandes_telechargees)} bande(s) téléchargée(s) et référencée(s) dans la DB")
         return bandes_telechargees
@@ -3757,6 +3783,7 @@ class CultureIdentificationService:
     def _creer_bande_sentinel(self, analyse, parcelle, resultat_bande, date_debut, date_fin, resolution, metadata_extra=None, geometry=None):
         """
         Crée ou met à jour un enregistrement BandeSentinel dans la DB
+        OPTIMISÉ: Support uniquement TIFF multi-bandes avec bande_index (pas de fallback PNG)
         
         Args:
             analyse: AnalyseCulture
@@ -3786,18 +3813,36 @@ class CultureIdentificationService:
                 resolution=resolution
             )
             
-            if not created and bande.fichier:
+            # Vérifier si déjà téléchargée (TIFF)
+            if not created and bande.fichier_tiff:
                 # Bande déjà téléchargée
                 return bande
             
-            # Sauvegarder le fichier dans le modèle
             import os
             from django.core.files import File
-            file_path = resultat_bande['file_path']
-            nom_fichier = os.path.basename(file_path)
             
-            with open(file_path, 'rb') as f:
-                bande.fichier.save(nom_fichier, File(f), save=False)
+            # Utilisation obligatoire du TIFF multi-bandes
+            tiff_file_path = resultat_bande.get('tiff_file_path') or resultat_bande.get('file_path')
+            bande_index = resultat_bande.get('bande_index')
+            if not tiff_file_path or bande_index is None:
+                print(f"⚠️ TIFF requis manquant pour la bande {nom_bande} (tiff_file_path={tiff_file_path}, bande_index={bande_index})")
+                return None
+            
+            if not (tiff_file_path.endswith('.tif') or tiff_file_path.endswith('.tiff')):
+                print(f"⚠️ Fichier non-TIFF fourni pour la bande {nom_bande}: {tiff_file_path}")
+                return None
+            
+            if not os.path.exists(tiff_file_path):
+                print(f"⚠️ Fichier TIFF introuvable: {tiff_file_path}")
+                return None
+            
+            print(f"📦 Création bande {nom_bande} depuis TIFF (index {bande_index})")
+            nom_fichier_tiff = os.path.basename(tiff_file_path)
+            with open(tiff_file_path, 'rb') as f:
+                bande.fichier_tiff.save(nom_fichier_tiff, File(f), save=False)
+            # Forcer la référence TIFF uniquement
+            bande.bande_index = bande_index
+            bande.fichier = None
             
             # Sauvegarder les métadonnées
             bbox_data = resultat_bande.get('bbox')
@@ -3830,6 +3875,12 @@ class CultureIdentificationService:
                 'resolution_native': resultat_bande.get('resolution_native'),
                 'nom_bande_complet': resultat_bande.get('nom')
             }
+            
+            # Ajouter les métadonnées TIFF si disponibles
+            if is_tiff:
+                metadata['tiff_file_path'] = tiff_file_path
+                metadata['bandes_in_tiff'] = resultat_bande.get('bandes', [])
+                metadata['bande_index_map'] = resultat_bande.get('bande_index_map', {})
             
             # Ajouter les métadonnées supplémentaires si disponibles
             if metadata_extra:
@@ -4068,6 +4119,10 @@ class CultureIdentificationService:
         print(f"🚀 [telecharger_tuiles_completes_zone] Début pour zone {zone.id}, année {annee}, résolution {resolution}m")
         from django.contrib.gis.geos import Polygon
         
+        # Si dates non fournies, utiliser la fenêtre campagnes
+        if date_debut is None or date_fin is None:
+            date_debut, date_fin = self._get_campagne_window(annee)
+
         # Utiliser la zone étendue si fournie, sinon utiliser la zone de base
         zone_geometry = zone_etendue if zone_etendue else zone.geometry
         
@@ -4229,7 +4284,7 @@ class CultureIdentificationService:
             print(f"   Tile ID: {image_info.get('tile_id', 'N/A')}")
             
             if idx > 0:
-                delay = 0.1
+                delay = 0.01
                 print(f"⏳ Attente de {delay}s avant le téléchargement suivant...")
                 time.sleep(delay)
             
@@ -4291,9 +4346,7 @@ class CultureIdentificationService:
             for resultat_bande in resultats_bandes:
                 nom_bande = resultat_bande['bande']
                 
-                # Ignorer les bandes spéciales CLP/SCL pour l'instant (on peut les ajouter si nécessaire)
-                if nom_bande in ['CLP', 'SCL']:
-                    continue
+                # Inclure toutes les bandes, y compris CLP et SCL pour le filtrage des nuages
                 
                 # Vérifier si la tuile existe déjà
                 tuile, created = TuileZone.objects.get_or_create(
@@ -4309,36 +4362,28 @@ class CultureIdentificationService:
                     # Tuile déjà téléchargée
                     continue
                 
-                # Sauvegarder le fichier dans le modèle
-                file_path = resultat_bande.get('file_path')
+                # Sauvegarder le fichier dans le modèle (TIF conservé, pas de move)
+                file_path = resultat_bande.get('tiff_file_path') or resultat_bande.get('file_path')
                 print(f"   📁 Bande {nom_bande}: file_path={file_path}, existe={os.path.exists(file_path) if file_path else False}")
                 
                 if file_path and os.path.exists(file_path):
-                    nom_fichier = os.path.basename(file_path)
-                    # Renommer pour éviter les conflits: zone_{id}_{annee}_{date}_{bande}.png
-                    # image_date est déjà un objet date
+                    nom_fichier_source = os.path.basename(file_path)
+                    # Générer un nom unique mais conserver l'extension .tif pour clarté
                     date_str = image_date.strftime('%Y%m%d') if hasattr(image_date, 'strftime') else str(image_date).replace('-', '')
-                    nom_fichier_unique = f"zone_{zone.id}_{annee}_{date_str}_{nom_bande}_{resolution}m.png"
+                    nom_fichier_unique = f"zone_{zone.id}_{annee}_{date_str}_{nom_bande}_{resolution}m.tif"
                     chemin_final = os.path.join(tuiles_dir, nom_fichier_unique)
                     
-                    print(f"      📝 Sauvegarde: {nom_fichier} -> {nom_fichier_unique}")
-                    print(f"      📂 Chemin final: {chemin_final}")
-                    
-                    # Déplacer/renommer le fichier
+                    # Copier (pas déplacer) pour laisser le TIF source disponible pour les autres bandes
                     if file_path != chemin_final:
                         import shutil
                         try:
-                            shutil.move(file_path, chemin_final)
-                            print(f"      ✅ Fichier déplacé vers {chemin_final}")
+                            shutil.copy2(file_path, chemin_final)
+                            print(f"      ✅ Fichier copié vers {chemin_final}")
                         except Exception as e:
-                            print(f"      ⚠️ Erreur lors du déplacement: {e}")
-                            # Essayer de copier au lieu de déplacer
-                            try:
-                                shutil.copy2(file_path, chemin_final)
-                                print(f"      ✅ Fichier copié vers {chemin_final}")
-                            except Exception as e2:
-                                print(f"      ❌ Erreur lors de la copie: {e2}")
-                                continue
+                            print(f"      ❌ Erreur lors de la copie: {e}")
+                            continue
+                    else:
+                        print(f"      ♻️ Réutilisation du fichier existant {chemin_final}")
                     
                     try:
                         with open(chemin_final, 'rb') as f:
@@ -4352,6 +4397,8 @@ class CultureIdentificationService:
                             'dimensions': resultat_bande.get('size'),
                             'resolution': resolution,
                             'image_date': str(image_date),
+                            'bande_index': resultat_bande.get('bande_index'),
+                            'bandes_in_tiff': resultat_bande.get('bandes'),
                         }
                         tuile.metadata = metadata
                         tuile.save()

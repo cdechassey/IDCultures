@@ -38,6 +38,7 @@ services:
     volumes:
       - .:/app
       - static_data:/app/staticfiles
+      - media_data:/app/media
     expose:
       - "8000"
     depends_on:
@@ -65,6 +66,7 @@ services:
         condition: service_started
     volumes:
       - static_data:/usr/share/nginx/html/staticfiles:ro
+      - media_data:/app/media:ro
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
       - "8000:80"
@@ -76,6 +78,7 @@ services:
     volumes:
       - .:/app
       - static_data:/app/staticfiles
+      - media_data:/app/media
     depends_on:
       db:
         condition: service_healthy
@@ -94,8 +97,23 @@ services:
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
       - CELERY_WORKERS=${CELERY_WORKERS:-8}
 
+  titiler:
+    build: .
+    container_name: idcultures_titiler
+    command: uvicorn titiler.application.main:app --host 0.0.0.0 --port 8080
+    volumes:
+      - .:/app
+    expose:
+      - "8080"
+    environment:
+      - CORS_ORIGIN=*
+      - MAX_SIZE=8192
+    depends_on:
+      - django
+
 volumes:
   postgres_data:
   redis_data:
   static_data:
+  media_data:
 

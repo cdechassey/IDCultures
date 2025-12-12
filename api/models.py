@@ -112,8 +112,14 @@ class BandeSentinel(models.Model):
     nom_bande = models.CharField(max_length=10, help_text="Nom de la bande (B01, B02, B03, etc.)")
     resolution = models.IntegerField(default=10, help_text="Résolution en mètres")
     
-    fichier = models.FileField(upload_to='bandes_sentinel/', null=True, blank=True)
-    metadata = models.JSONField(default=dict, blank=True, help_text="Métadonnées de la bande (bbox, dimensions, etc.)")
+    fichier = models.FileField(upload_to='bandes_sentinel/', null=True, blank=True, 
+                                help_text="Fichier PNG individuel (rétrocompatibilité)")
+    # Support TIFF multi-bandes optimisé
+    fichier_tiff = models.FileField(upload_to='bandes_sentinel/', null=True, blank=True,
+                                     help_text="Fichier TIFF multi-bandes contenant toutes les bandes")
+    bande_index = models.IntegerField(null=True, blank=True,
+                                      help_text="Index de la bande dans le TIFF multi-bandes (0-based)")
+    metadata = models.JSONField(default=dict, blank=True, help_text="Métadonnées de la bande (bbox, dimensions, tiff_file_path, bandes_in_tiff, etc.)")
     created_at = models.DateTimeField(auto_now_add=True)
     
     # Référence optionnelle vers la tuile complète si cette bande en provient
