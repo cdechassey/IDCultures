@@ -7,7 +7,7 @@ Tâches Celery pour les opérations asynchrones:
 from celery import shared_task
 from django.db import transaction
 from django.conf import settings
-from .models import ZoneAnalyse, TelepacParcelle, AnalyseCulture
+from .models import ZoneAnalyse, TelepacParcelle, AnalyseCulture, TuileZone
 from .services import CultureIdentificationService, TelepacService, SentinelHubService
 from .utils import get_years_window
 import subprocess
@@ -444,6 +444,226 @@ def telecharger_tuile_sentinel_task(self, geometry_wkt, start_date, end_date, sa
         }
     except Exception as e:
         return {
+            'error': str(e),
+            'status': 'failed'
+        }
+
+
+@shared_task(bind=True, name='api.tasks.telecharger_tuile_image_zone')
+def telecharger_tuile_image_zone_task(self, zone_id, annee, image_date_str, date_debut_str, date_fin_str, 
+                                      bbox_union_buffered, resolution=10, force=False):
+    """
+    Tâche Celery pour télécharger toutes les bandes d'une image pour une zone.
+    OPTIMISATION: Permet de paralléliser le téléchargement des tuiles à grande échelle avec Celery.
+    
+    Args:
+        zone_id: ID de la zone
+        annee: Année d'analyse
+        image_date_str: Date de l'image (YYYY-MM-DD)
+        date_debut_str: Date de début de la période (YYYY-MM-DD)
+        date_fin_str: Date de fin de la période (YYYY-MM-DD)
+        bbox_union_buffered: Bbox de la zone (tuple: minx, miny, maxx, maxy)
+        resolution: Résolution en mètres
+        force: Si True, force le retéléchargement même si la tuile existe déjà
+    
+    Returns:
+        Dict avec le nombre de tuiles téléchargées
+    """
+    try:
+        from django.contrib.gis.geos import Polygon
+        from datetime import datetime, date
+        from django.core.files import File
+        import os
+        from django.conf import settings
+        
+        zone = ZoneAnalyse.objects.get(pk=zone_id)
+        service = CultureIdentificationService()
+        
+        # Convertir les dates
+        image_date = datetime.strptime(image_date_str, '%Y-%m-%d').date()
+        date_debut_image = datetime.strptime(date_debut_str, '%Y-%m-%d').date()
+        date_fin_image = datetime.strptime(date_fin_str, '%Y-%m-%d').date()
+        
+        # Créer le bbox polygon
+        minx, miny, maxx, maxy = bbox_union_buffered
+        bbox_polygon = Polygon.from_bbox(bbox_union_buffered)
+        
+        # Créer le répertoire de sauvegarde
+        tuiles_dir = os.path.join(settings.MEDIA_ROOT, 'tuiles_zone', f"zone_{zone.id}_{annee}")
+        os.makedirs(tuiles_dir, exist_ok=True)
+        
+        # Mettre à jour le statut
+        self.update_state(
+            state='PROGRESS',
+            meta={'current': 0, 'total': 100, 'status': f'Téléchargement des tuiles pour {image_date_str}'}
+        )
+        
+        # Vérifier si les tuiles existent déjà
+        if not force:
+            tuiles_existantes = TuileZone.objects.filter(
+                zone=zone,
+                annee=annee,
+                date_debut=date_debut_image,
+                date_fin=date_fin_image,
+                resolution=resolution
+            )
+            if tuiles_existantes.exists():
+                count = tuiles_existantes.count()
+                print(f"✅ Tuiles déjà téléchargées pour {image_date_str} ({count} bande(s))")
+                return {
+                    'image_date': image_date_str,
+                    'tuiles_count': count,
+                    'status': 'completed',
+                    'skipped': True
+                }
+        
+        # Télécharger toutes les bandes pour cette image
+        resultats_bandes = service.sentinel_service.telecharger_toutes_bandes_sentinel(
+            bbox_polygon,
+            date_debut_str,
+            date_fin_str,
+            resolution=resolution,
+            save_dir=tuiles_dir,
+            parcelle_geometry=None
+        )
+        
+        if not resultats_bandes:
+            return {
+                'image_date': image_date_str,
+                'tuiles_count': 0,
+                'status': 'completed',
+                'error': 'Aucune bande téléchargée'
+            }
+        
+        # Sauvegarder les tuiles (utiliser la logique optimisée de bulk operations)
+        noms_bandes = [r.get('bande') for r in resultats_bandes if r.get('bande')]
+        tuiles_existantes_dict = {}
+        if noms_bandes:
+            tuiles_existantes_qs = TuileZone.objects.filter(
+                zone=zone,
+                annee=annee,
+                date_debut=date_debut_image,
+                date_fin=date_fin_image,
+                nom_bande__in=noms_bandes,
+                resolution=resolution
+            ).select_related('zone')
+            
+            for tuile in tuiles_existantes_qs:
+                tuiles_existantes_dict[tuile.nom_bande] = tuile
+        
+        tuiles_a_creer = []
+        tuiles_a_mettre_a_jour = []
+        tuiles_crees = 0
+        
+        for resultat_bande in resultats_bandes:
+            nom_bande = resultat_bande.get('bande')
+            if not nom_bande:
+                continue
+            
+            tuile_existante = tuiles_existantes_dict.get(nom_bande)
+            
+            if tuile_existante and tuile_existante.fichier and not force:
+                continue
+            
+            file_path = resultat_bande.get('tiff_file_path') or resultat_bande.get('file_path')
+            if not file_path or not os.path.exists(file_path):
+                continue
+            
+            date_str = image_date.strftime('%Y%m%d')
+            nom_fichier_unique = f"zone_{zone.id}_{annee}_{date_str}_{nom_bande}_{resolution}m.tif"
+            chemin_final = os.path.join(tuiles_dir, nom_fichier_unique)
+            
+            if file_path != chemin_final:
+                import shutil
+                try:
+                    shutil.copy2(file_path, chemin_final)
+                except Exception:
+                    continue
+            
+            metadata = {
+                'bbox': resultat_bande.get('bbox'),
+                'dimensions': resultat_bande.get('size'),
+                'resolution': resolution,
+                'image_date': str(image_date),
+                'bande_index': resultat_bande.get('bande_index'),
+                'bandes_in_tiff': resultat_bande.get('bandes'),
+            }
+            
+            if tuile_existante:
+                tuile_existante.metadata = metadata
+                tuiles_a_mettre_a_jour.append({
+                    'tuile': tuile_existante,
+                    'chemin_final': chemin_final,
+                    'nom_fichier_unique': nom_fichier_unique,
+                    'metadata': metadata
+                })
+            else:
+                nouvelle_tuile = TuileZone(
+                    zone=zone,
+                    annee=annee,
+                    date_debut=date_debut_image,
+                    date_fin=date_fin_image,
+                    nom_bande=nom_bande,
+                    resolution=resolution,
+                    metadata=metadata
+                )
+                tuiles_a_creer.append({
+                    'tuile': nouvelle_tuile,
+                    'chemin_final': chemin_final,
+                    'nom_fichier_unique': nom_fichier_unique,
+                    'metadata': metadata
+                })
+        
+        # Bulk create
+        if tuiles_a_creer:
+            from django.db import transaction
+            with transaction.atomic():
+                tuiles_objets = [item['tuile'] for item in tuiles_a_creer]
+                TuileZone.objects.bulk_create(tuiles_objets, ignore_conflicts=True)
+                
+                for item in tuiles_a_creer:
+                    try:
+                        tuile = TuileZone.objects.get(
+                            zone=zone,
+                            annee=annee,
+                            date_debut=date_debut_image,
+                            date_fin=date_fin_image,
+                            nom_bande=item['tuile'].nom_bande,
+                            resolution=resolution
+                        )
+                        with open(item['chemin_final'], 'rb') as f:
+                            tuile.fichier.save(item['nom_fichier_unique'], File(f), save=False)
+                        tuile.metadata = item['metadata']
+                        tuile.save()
+                        tuiles_crees += 1
+                    except Exception:
+                        pass
+        
+        # Bulk update
+        if tuiles_a_mettre_a_jour:
+            from django.db import transaction
+            with transaction.atomic():
+                for item in tuiles_a_mettre_a_jour:
+                    try:
+                        tuile = item['tuile']
+                        with open(item['chemin_final'], 'rb') as f:
+                            tuile.fichier.save(item['nom_fichier_unique'], File(f), save=False)
+                        tuile.metadata = item['metadata']
+                        tuile.save()
+                        tuiles_crees += 1
+                    except Exception:
+                        pass
+        
+        return {
+            'image_date': image_date_str,
+            'tuiles_count': tuiles_crees,
+            'status': 'completed'
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {
+            'image_date': image_date_str if 'image_date_str' in locals() else 'unknown',
             'error': str(e),
             'status': 'failed'
         }

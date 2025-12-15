@@ -934,7 +934,8 @@ class SentinelHubService:
                 print(f"  Debug masque: {sample_indices} pixels visibles du masque ont des valeurs image: min={np.min(sample_values)}, max={np.max(sample_values)}, mean={np.mean(sample_values):.2f}")
             
             # Appliquer le masque aux données (1 = visible, 0 = masqué)
-            masked_data = np.where(mask_array == 255, image_data, 0).astype(np.uint8)
+            # IMPORTANT: Conserver le type float32 pour préserver les valeurs, ne pas convertir en uint8 trop tôt
+            masked_data = np.where(mask_array == 255, image_data, 0).astype(np.float32)
             
             # Vérifier le résultat après masquage
             masked_valid_count = np.sum(masked_data > 0)
@@ -998,9 +999,14 @@ class SentinelHubService:
                 if masked_valid_count == 0:
                     return None
             
-            # Convertir en uint8 si nécessaire
+            # Convertir en uint8 si nécessaire pour l'affichage PNG
+            # IMPORTANT: Ne pas convertir trop tôt pour préserver les valeurs float
+            # Les valeurs Sentinel sont normalisées entre 0 et 1, donc on multiplie par 255
             if masked_data.dtype != np.uint8:
-                masked_data = np.clip(masked_data, 0, 255).astype(np.uint8)
+                # Normaliser les valeurs entre 0 et 255 pour l'affichage
+                # Les valeurs Sentinel sont déjà entre 0 et 1 généralement
+                masked_data_normalized = np.clip(masked_data * 255, 0, 255).astype(np.uint8)
+                masked_data = masked_data_normalized
             
             # Créer un masque pour la transparence (pixels à 0 = transparent)
             alpha = np.where(mask_array == 255, 255, 0).astype(np.uint8)
@@ -2162,12 +2168,14 @@ class CultureIdentificationService:
             
             # Pour le téléchargement, toujours utiliser la zone étendue
             # Mais pour les années > année de référence, on télécharge la même zone avec les dates de la dernière année RPG
+            # Activer automatiquement le découpage des parcelles pour relier les bandes aux analyses
             resultats_tuiles = self.telecharger_tuiles_completes_zone(
                 zone, annee_rpg, resolution=10, force=force,
                 parcelles_trouvees=parcelles_annee if parcelles_annee else None,
                 zone_etendue=zone_etendue_geometrie,  # Utiliser la zone étendue
                 date_debut=date_debut_campagne,  # Dates basées sur les Campagnes (de la dernière année si annee_rpg > annee)
-                date_fin=date_fin_campagne
+                date_fin=date_fin_campagne,
+                decouper_parcelles_auto=True  # Découper automatiquement toutes les parcelles et relier les bandes aux analyses
             )
             resultats_tuiles_toutes_annees[annee_rpg] = resultats_tuiles
             total_tuiles = sum(resultats_tuiles.values())
@@ -2294,6 +2302,7 @@ class CultureIdentificationService:
         """
         Crée les objets AnalyseCulture directement depuis les objets TelepacParcelle.
         Cette méthode évite de rechercher les parcelles dans la base de données.
+        OPTIMISÉ: Utilise bulk_create et bulk_update pour réduire les requêtes DB.
         
         Args:
             zone: ZoneAnalyse
@@ -2317,71 +2326,125 @@ class CultureIdentificationService:
         if task_callback:
             task_callback('traitement_parcelles', 0, len(parcelles_objets), {'total_parcelles': len(parcelles_objets), 'annee': annee})
         
-        for idx, parcelle in enumerate(parcelles_objets):
-            # Vérifier si une analyse existe déjà pour cette parcelle
-            analyse_existante = AnalyseCulture.objects.filter(
-                parcelle=parcelle,
-                annee=annee  # Utiliser l'année courante, pas l'année de la parcelle
-            ).first()
-            
-            if analyse_existante and not force:
-                # Une analyse existe déjà et on ne force pas, l'utiliser
-                print(f"✅ Parcelle {parcelle.code_parcelle}: analyse existante trouvée pour l'année {annee}")
-                analyses.append(analyse_existante)
-                if task_callback:
-                    task_callback('traitement_parcelles', idx + 1, len(parcelles_objets), {'annee': annee})
-                continue
+        # OPTIMISATION: Précharger toutes les analyses existantes en une seule requête
+        parcelle_ids = [p.id for p in parcelles_objets]
+        analyses_existantes_qs = AnalyseCulture.objects.filter(
+            parcelle_id__in=parcelle_ids,
+            annee=annee
+        ).select_related('parcelle', 'zone')
+        
+        # Créer un dictionnaire pour accès rapide: parcelle_id -> analyse
+        analyses_existantes_dict = {a.parcelle_id: a for a in analyses_existantes_qs}
+        
+        # Filtrer les parcelles selon resume et force
+        parcelles_a_traiter = []
+        for parcelle in parcelles_objets:
+            analyse_existante = analyses_existantes_dict.get(parcelle.id)
             
             # Si on reprend une analyse, sauter les parcelles déjà traitées
             if resume and parcelles_traitees is not None:
                 if parcelle.id in parcelles_traitees:
-                    print(f"⏭️ Parcelle {parcelle.code_parcelle} (ID: {parcelle.id}) déjà traitée, on passe")
                     if analyse_existante:
                         analyses.append(analyse_existante)
-                    if task_callback:
-                        task_callback('traitement_parcelles', idx + 1, len(parcelles_objets), {'annee': annee})
                     continue
             
-            # Créer ou mettre à jour l'objet AnalyseCulture directement
-            analyse, created = AnalyseCulture.objects.get_or_create(
-                parcelle=parcelle,
-                annee=annee,  # Utiliser l'année courante, pas l'année de la parcelle
-                defaults={'zone': zone}
-            )
+            # Si analyse existe et pas de force, l'utiliser
+            if analyse_existante and not force:
+                analyses.append(analyse_existante)
+                continue
             
-            # Mettre à jour la zone si nécessaire
-            if zone and analyse.zone != zone:
-                analyse.zone = zone
-            
-            # Initialiser avec les données RPG si disponibles
-            if culture_inconnue:
-                # Pour les années sans RPG, marquer comme "culture inconnue"
-                analyse.libelle_culture = "Culture inconnue"
-                analyse.code_culture = None
-                analyse.confiance = None
-                print(f"   ⚠️ Parcelle {parcelle.code_parcelle}: marquée comme culture inconnue (année {annee} sans RPG)")
-            elif parcelle.libelle_culture:
-                # Utiliser les données RPG officielles
-                analyse.libelle_culture = parcelle.libelle_culture
-                analyse.code_culture = parcelle.code_culture
-                analyse.confiance = 1.0  # Confiance maximale car données officielles
-            
-            analyse.save()
-            analyses.append(analyse)
-            
-            # Marquer la parcelle comme traitée dans la progression si resume
-            if task_callback and resume:
+            # Parcelle à traiter
+            parcelles_a_traiter.append((parcelle, analyse_existante))
+        
+        if not parcelles_a_traiter:
+            # Mettre à jour la progression finale
+            if task_callback:
+                task_callback('traitement_parcelles', len(parcelles_objets), len(parcelles_objets), {'annee': annee})
+            return analyses
+        
+        # Séparer les analyses à créer et celles à mettre à jour
+        analyses_a_creer = []
+        analyses_a_mettre_a_jour = []
+        
+        for parcelle, analyse_existante in parcelles_a_traiter:
+            if analyse_existante:
+                # Mettre à jour l'analyse existante
+                if zone and analyse_existante.zone != zone:
+                    analyse_existante.zone = zone
+                
+                # Initialiser avec les données RPG si disponibles
+                if culture_inconnue:
+                    analyse_existante.libelle_culture = "Culture inconnue"
+                    analyse_existante.code_culture = None
+                    analyse_existante.confiance = None
+                elif parcelle.libelle_culture:
+                    analyse_existante.libelle_culture = parcelle.libelle_culture
+                    analyse_existante.code_culture = parcelle.code_culture
+                    analyse_existante.confiance = 1.0
+                
+                analyses_a_mettre_a_jour.append(analyse_existante)
+            else:
+                # Créer une nouvelle analyse
+                nouvelle_analyse = AnalyseCulture(
+                    parcelle=parcelle,
+                    zone=zone,
+                    annee=annee
+                )
+                
+                # Initialiser avec les données RPG si disponibles
+                if culture_inconnue:
+                    nouvelle_analyse.libelle_culture = "Culture inconnue"
+                    nouvelle_analyse.code_culture = None
+                    nouvelle_analyse.confiance = None
+                elif parcelle.libelle_culture:
+                    nouvelle_analyse.libelle_culture = parcelle.libelle_culture
+                    nouvelle_analyse.code_culture = parcelle.code_culture
+                    nouvelle_analyse.confiance = 1.0
+                
+                analyses_a_creer.append(nouvelle_analyse)
+        
+        # OPTIMISATION: Bulk create pour les nouvelles analyses
+        if analyses_a_creer:
+            from django.db import transaction
+            with transaction.atomic():
+                AnalyseCulture.objects.bulk_create(analyses_a_creer, batch_size=100)
+                # Recharger les analyses créées pour les ajouter à la liste de retour
+                parcelle_ids_crees = [a.parcelle_id for a in analyses_a_creer]
+                analyses_crees = AnalyseCulture.objects.filter(
+                    parcelle_id__in=parcelle_ids_crees,
+                    annee=annee
+                ).select_related('parcelle', 'zone')
+                analyses.extend(analyses_crees)
+                print(f"✅ {len(analyses_a_creer)} analyse(s) créée(s) en bulk pour l'année {annee}")
+        
+        # OPTIMISATION: Bulk update pour les analyses existantes
+        if analyses_a_mettre_a_jour:
+            from django.db import transaction
+            with transaction.atomic():
+                AnalyseCulture.objects.bulk_update(
+                    analyses_a_mettre_a_jour,
+                    ['zone', 'libelle_culture', 'code_culture', 'confiance'],
+                    batch_size=100
+                )
+                analyses.extend(analyses_a_mettre_a_jour)
+                print(f"✅ {len(analyses_a_mettre_a_jour)} analyse(s) mise(s) à jour en bulk pour l'année {annee}")
+        
+        # Marquer les parcelles comme traitées dans la progression si resume
+        if task_callback and resume:
+            parcelles_traitees_ids = [p.id for p, _ in parcelles_a_traiter]
+            if parcelles_traitees_ids:
                 if not zone.analyse_progress:
                     zone.analyse_progress = {}
                 if str(annee) not in zone.analyse_progress:
                     zone.analyse_progress[str(annee)] = {'parcelles_traitees': []}
-                if parcelle.id not in zone.analyse_progress[str(annee)].get('parcelles_traitees', []):
-                    zone.analyse_progress[str(annee)].setdefault('parcelles_traitees', []).append(parcelle.id)
-                    zone.save()
-            
-            # Mettre à jour la progression
-            if task_callback:
-                task_callback('traitement_parcelles', idx + 1, len(parcelles_objets), {'annee': annee})
+                for parcelle_id in parcelles_traitees_ids:
+                    if parcelle_id not in zone.analyse_progress[str(annee)].get('parcelles_traitees', []):
+                        zone.analyse_progress[str(annee)].setdefault('parcelles_traitees', []).append(parcelle_id)
+                zone.save()
+        
+        # Mettre à jour la progression finale
+        if task_callback:
+            task_callback('traitement_parcelles', len(parcelles_objets), len(parcelles_objets), {'annee': annee})
         
         return analyses
     
@@ -3601,7 +3664,10 @@ class CultureIdentificationService:
                 # S'assurer que les tuiles complètes sont téléchargées
                 if not tuiles_existantes:
                     print(f"📥 Téléchargement des tuiles complètes pour la zone {zone.id}...")
-                    self.telecharger_tuiles_completes_zone(zone, annee, resolution=resolution, force=False)
+                    self.telecharger_tuiles_completes_zone(
+                        zone, annee, resolution=resolution, force=False,
+                        decouper_parcelles_auto=True  # Découper automatiquement toutes les parcelles et relier les bandes aux analyses
+                    )
                 
                 # Plus besoin de découper les parcelles maintenant !
                 # Le découpage sera fait à la volée dans le dataset ML depuis les TuileZone
@@ -3804,19 +3870,54 @@ class CultureIdentificationService:
             date_debut_date = date_debut.date() if isinstance(date_debut, datetime) else date_debut
             date_fin_date = date_fin.date() if isinstance(date_fin, datetime) else date_fin
             
-            # Vérifier si la bande existe déjà
-            bande, created = BandeSentinel.objects.get_or_create(
-                analyse=analyse,
-                date_debut=date_debut_date,
-                date_fin=date_fin_date,
-                nom_bande=nom_bande,
-                resolution=resolution
-            )
+            # OPTIMISATION: Gestion thread-safe des conflits pour la parallélisation
+            # Utiliser une transaction avec gestion d'exception pour éviter les erreurs de duplication
+            from django.db import transaction, IntegrityError
             
-            # Vérifier si déjà téléchargée (TIFF)
-            if not created and bande.fichier_tiff:
-                # Bande déjà téléchargée
-                return bande
+            try:
+                # Essayer de récupérer la bande existante
+                bande = BandeSentinel.objects.get(
+                    analyse=analyse,
+                    date_debut=date_debut_date,
+                    date_fin=date_fin_date,
+                    nom_bande=nom_bande,
+                    resolution=resolution
+                )
+                # Vérifier si déjà téléchargée (TIFF)
+                if bande.fichier_tiff:
+                    # Bande déjà téléchargée
+                    return bande
+                created = False
+            except BandeSentinel.DoesNotExist:
+                # Créer la bande dans une transaction pour éviter les conflits de race condition
+                try:
+                    with transaction.atomic():
+                        bande = BandeSentinel.objects.create(
+                            analyse=analyse,
+                            date_debut=date_debut_date,
+                            date_fin=date_fin_date,
+                            nom_bande=nom_bande,
+                            resolution=resolution
+                        )
+                        created = True
+                except IntegrityError:
+                    # Un autre worker a créé la bande entre temps, la récupérer
+                    try:
+                        bande = BandeSentinel.objects.get(
+                            analyse=analyse,
+                            date_debut=date_debut_date,
+                            date_fin=date_fin_date,
+                            nom_bande=nom_bande,
+                            resolution=resolution
+                        )
+                        created = False
+                        # Vérifier si déjà téléchargée
+                        if bande.fichier_tiff:
+                            return bande
+                    except BandeSentinel.DoesNotExist:
+                        # Erreur inattendue
+                        print(f"⚠️ Erreur: Impossible de créer ou récupérer la bande {nom_bande}")
+                        return None
             
             import os
             from django.core.files import File
@@ -4093,7 +4194,7 @@ class CultureIdentificationService:
         
         return analyse
     
-    def telecharger_tuiles_completes_zone(self, zone, annee, resolution=10, force=False, parcelles_trouvees=None, zone_etendue=None, date_debut=None, date_fin=None):
+    def telecharger_tuiles_completes_zone(self, zone, annee, resolution=10, force=False, parcelles_trouvees=None, zone_etendue=None, date_debut=None, date_fin=None, decouper_parcelles_auto=False):
         """
         OPTIMISATION MAJEURE: Télécharge et stocke les tuiles complètes pour une zone,
         une date et une bande. Les parcelles seront découpées à la demande depuis ces tuiles.
@@ -4112,9 +4213,11 @@ class CultureIdentificationService:
             zone_etendue: Géométrie optionnelle de la zone étendue (union de toutes les parcelles)
             date_debut: Date de début optionnelle (basée sur les Campagnes). Si None, utilise toute l'année
             date_fin: Date de fin optionnelle (basée sur les Campagnes). Si None, utilise toute l'année
+            decouper_parcelles_auto: Si True, découpe automatiquement toutes les parcelles après le téléchargement
+                                     des tuiles et relie les bandes aux analyses pour permettre les analyses ML
         
         Returns:
-            Dict avec le nombre de tuiles téléchargées par date
+            Dict avec le nombre de tuiles téléchargées par date et optionnellement les résultats du découpage
         """
         print(f"🚀 [telecharger_tuiles_completes_zone] Début pour zone {zone.id}, année {annee}, résolution {resolution}m")
         from django.contrib.gis.geos import Polygon
@@ -4256,9 +4359,10 @@ class CultureIdentificationService:
         tuiles_dir = os.path.join(settings.MEDIA_ROOT, 'tuiles_zone', f"zone_{zone.id}_{annee}")
         os.makedirs(tuiles_dir, exist_ok=True)
         
-        # Télécharger les tuiles complètes pour chaque image disponible
-        print(f"🔄 Début du téléchargement de {len(images_disponibles)} image(s) disponible(s)")
-        for idx, image_info in enumerate(images_disponibles):
+        # OPTIMISATION: Vérifier toutes les tuiles existantes en une seule requête avant le téléchargement
+        # Préparer les dates pour chaque image
+        images_dates_processed = []
+        for image_info in images_disponibles:
             image_date_raw = image_info['date']
             
             # Convertir en date si c'est un datetime
@@ -4272,49 +4376,89 @@ class CultureIdentificationService:
                     if isinstance(image_date_raw, str):
                         image_date = datetime.strptime(image_date_raw, '%Y-%m-%d').date()
                     else:
-                        print(f"⚠️ Format de date inattendu: {type(image_date_raw)}, valeur: {image_date_raw}")
                         continue
-                except Exception as e:
-                    print(f"⚠️ Erreur lors de la conversion de la date: {e}")
+                except Exception:
                     continue
-            
-            print(f"\n{'='*80}")
-            print(f"📥 Image {idx+1}/{len(images_disponibles)}: {image_date}")
-            print(f"   Cloud cover: {image_info.get('cloud_cover', 'N/A')}%")
-            print(f"   Tile ID: {image_info.get('tile_id', 'N/A')}")
-            
-            if idx > 0:
-                delay = 0.01
-                print(f"⏳ Attente de {delay}s avant le téléchargement suivant...")
-                time.sleep(delay)
             
             # Utiliser une fenêtre de ±1 jour autour de la date de l'image
             date_debut_image = image_date - timedelta(days=1)
             date_fin_image = image_date + timedelta(days=1)
             
-            print(f"📅 Période de téléchargement: {date_debut_image} - {date_fin_image}")
+            images_dates_processed.append({
+                'image_info': image_info,
+                'image_date': image_date,
+                'date_debut_image': date_debut_image,
+                'date_fin_image': date_fin_image
+            })
+        
+        # Faire une seule requête pour toutes les tuiles existantes
+        if images_dates_processed and not force:
+            date_debuts = [img['date_debut_image'] for img in images_dates_processed]
+            date_fins = [img['date_fin_image'] for img in images_dates_processed]
             
-            # Vérifier si les tuiles existent déjà pour cette date
-            tuiles_existantes = TuileZone.objects.filter(
+            # Récupérer toutes les tuiles existantes pour ces dates
+            tuiles_existantes_all = TuileZone.objects.filter(
                 zone=zone,
                 annee=annee,
-                date_debut=date_debut_image,
-                date_fin=date_fin_image
-            )
+                resolution=resolution
+            ).filter(
+                # Filtrer par dates (date_debut et date_fin doivent correspondre à une des combinaisons)
+                date_debut__in=date_debuts,
+                date_fin__in=date_fins
+            ).select_related('zone')
             
-            print(f"🔍 Vérification des tuiles existantes: {tuiles_existantes.count()} tuile(s) trouvée(s)")
+            # Créer un dictionnaire pour accès rapide: (date_debut, date_fin) -> set(noms_bandes)
+            tuiles_existantes_dict = {}
+            for tuile in tuiles_existantes_all:
+                key = (tuile.date_debut, tuile.date_fin)
+                if key not in tuiles_existantes_dict:
+                    tuiles_existantes_dict[key] = set()
+                tuiles_existantes_dict[key].add(tuile.nom_bande)
+        else:
+            tuiles_existantes_dict = {}
+        
+        # OPTIMISATION: Paralléliser le téléchargement des tuiles avec ThreadPoolExecutor
+        print(f"🔄 Début du téléchargement parallèle de {len(images_dates_processed)} image(s) disponible(s)")
+        
+        # Filtrer les images à télécharger (celles qui ne sont pas déjà en cache)
+        images_a_telecharger = []
+        for img_data in images_dates_processed:
+            date_debut_image = img_data['date_debut_image']
+            date_fin_image = img_data['date_fin_image']
+            key = (date_debut_image, date_fin_image)
+            tuiles_existantes_bandes = tuiles_existantes_dict.get(key, set())
             
-            if tuiles_existantes.exists() and not force:
-                print(f"✅ Tuiles déjà téléchargées pour {image_date} ({tuiles_existantes.count()} tuile(s)), on passe")
-                resultats_par_date[str(image_date)] = tuiles_existantes.count()
-                continue
+            # Si des tuiles existent déjà et qu'on ne force pas, on passe
+            if tuiles_existantes_bandes and not force:
+                image_date = img_data['image_date']
+                count_existing = len(tuiles_existantes_bandes)
+                print(f"✅ Tuiles déjà téléchargées pour {image_date} ({count_existing} bande(s)), on passe")
+                resultats_par_date[str(image_date)] = count_existing
+            else:
+                images_a_telecharger.append(img_data)
+        
+        if not images_a_telecharger:
+            print(f"✅ Toutes les tuiles sont déjà téléchargées")
+            return resultats_par_date
+        
+        # Fonction interne pour télécharger une seule image
+        def _telecharger_image(img_data):
+            """Télécharge les tuiles pour une seule image"""
+            image_info = img_data['image_info']
+            image_date = img_data['image_date']
+            date_debut_image = img_data['date_debut_image']
+            date_fin_image = img_data['date_fin_image']
             
-            print(f"🚀 Début du téléchargement des bandes pour {image_date}")
-            print(f"   Bbox: {bbox_union_buffered}")
-            print(f"   Répertoire de sauvegarde: {tuiles_dir}")
+            print(f"\n{'='*80}")
+            print(f"📥 Image: {image_date}")
+            print(f"   Cloud cover: {image_info.get('cloud_cover', 'N/A')}%")
+            print(f"   Tile ID: {image_info.get('tile_id', 'N/A')}")
+            print(f"📅 Période de téléchargement: {date_debut_image} - {date_fin_image}")
             
-            # Télécharger toutes les bandes pour cette image (SANS découpage)
             try:
+                print(f"🚀 Début du téléchargement des bandes pour {image_date}")
+                
+                # Télécharger toutes les bandes pour cette image (SANS découpage)
                 resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
                     bbox_polygon,
                     date_debut_image.strftime('%Y-%m-%d'),
@@ -4324,50 +4468,58 @@ class CultureIdentificationService:
                     parcelle_geometry=None  # Pas de découpage à ce stade
                 )
                 
-                print(f"📊 Résultat du téléchargement: {len(resultats_bandes) if resultats_bandes else 0} bande(s) téléchargée(s)")
+                print(f"📊 Résultat du téléchargement pour {image_date}: {len(resultats_bandes) if resultats_bandes else 0} bande(s) téléchargée(s)")
+                
+                if not resultats_bandes:
+                    print(f"⚠️ Aucune bande téléchargée pour l'image du {image_date}")
+                    return str(image_date), 0
                 
                 if resultats_bandes:
-                    print(f"   Bandes téléchargées: {[r.get('bande') for r in resultats_bandes]}")
-                else:
-                    print(f"⚠️ Aucune bande retournée par telecharger_toutes_bandes_sentinel")
+                    print(f"   Bandes téléchargées pour {image_date}: {[r.get('bande') for r in resultats_bandes]}")
+                
+                # OPTIMISATION: Vérifier toutes les tuiles existantes en une seule requête
+                noms_bandes = [r.get('bande') for r in resultats_bandes if r.get('bande')]
+                tuiles_existantes_local = {}
+                if noms_bandes:
+                    tuiles_existantes_qs = TuileZone.objects.filter(
+                        zone=zone,
+                        annee=annee,
+                        date_debut=date_debut_image,
+                        date_fin=date_fin_image,
+                        nom_bande__in=noms_bandes,
+                        resolution=resolution
+                    ).select_related('zone')
                     
-            except Exception as e:
-                print(f"❌ ERREUR lors du téléchargement des bandes pour {image_date}: {e}")
-                import traceback
-                traceback.print_exc()
-                continue
-            
-            if not resultats_bandes:
-                print(f"⚠️ Aucune bande téléchargée pour l'image du {image_date}")
-                continue
-            
-            # Sauvegarder chaque bande comme tuile complète
-            tuiles_crees = 0
-            for resultat_bande in resultats_bandes:
-                nom_bande = resultat_bande['bande']
+                    # Créer un dictionnaire pour accès rapide: (nom_bande) -> tuile
+                    for tuile in tuiles_existantes_qs:
+                        tuiles_existantes_local[tuile.nom_bande] = tuile
                 
-                # Inclure toutes les bandes, y compris CLP et SCL pour le filtrage des nuages
+                # Préparer les données pour bulk operations
+                tuiles_a_creer = []
+                tuiles_a_mettre_a_jour = []
+                tuiles_crees = 0
                 
-                # Vérifier si la tuile existe déjà
-                tuile, created = TuileZone.objects.get_or_create(
-                    zone=zone,
-                    annee=annee,
-                    date_debut=date_debut_image,
-                    date_fin=date_fin_image,
-                    nom_bande=nom_bande,
-                    resolution=resolution
-                )
-                
-                if not created and tuile.fichier and not force:
-                    # Tuile déjà téléchargée
-                    continue
-                
-                # Sauvegarder le fichier dans le modèle (TIF conservé, pas de move)
-                file_path = resultat_bande.get('tiff_file_path') or resultat_bande.get('file_path')
-                print(f"   📁 Bande {nom_bande}: file_path={file_path}, existe={os.path.exists(file_path) if file_path else False}")
-                
-                if file_path and os.path.exists(file_path):
-                    nom_fichier_source = os.path.basename(file_path)
+                # Traiter chaque bande téléchargée
+                for resultat_bande in resultats_bandes:
+                    nom_bande = resultat_bande.get('bande')
+                    if not nom_bande:
+                        continue
+                    
+                    # Vérifier si la tuile existe déjà
+                    tuile_existante = tuiles_existantes_local.get(nom_bande)
+                    
+                    if tuile_existante and tuile_existante.fichier and not force:
+                        # Tuile déjà téléchargée
+                        continue
+                    
+                    # Sauvegarder le fichier dans le modèle (TIF conservé, pas de move)
+                    file_path = resultat_bande.get('tiff_file_path') or resultat_bande.get('file_path')
+                    print(f"   📁 Bande {nom_bande}: file_path={file_path}, existe={os.path.exists(file_path) if file_path else False}")
+                    
+                    if not file_path or not os.path.exists(file_path):
+                        print(f"      ⚠️ Fichier introuvable ou chemin invalide pour la bande {nom_bande}")
+                        continue
+                    
                     # Générer un nom unique mais conserver l'extension .tif pour clarté
                     date_str = image_date.strftime('%Y%m%d') if hasattr(image_date, 'strftime') else str(image_date).replace('-', '')
                     nom_fichier_unique = f"zone_{zone.id}_{annee}_{date_str}_{nom_bande}_{resolution}m.tif"
@@ -4385,38 +4537,143 @@ class CultureIdentificationService:
                     else:
                         print(f"      ♻️ Réutilisation du fichier existant {chemin_final}")
                     
-                    try:
-                        with open(chemin_final, 'rb') as f:
-                            tuile.fichier.save(nom_fichier_unique, File(f), save=False)
-                        print(f"      ✅ Fichier sauvegardé dans le modèle TuileZone")
+                    # Préparer les métadonnées
+                    bbox_data = resultat_bande.get('bbox')
+                    metadata = {
+                        'bbox': bbox_data,
+                        'dimensions': resultat_bande.get('size'),
+                        'resolution': resolution,
+                        'image_date': str(image_date),
+                        'bande_index': resultat_bande.get('bande_index'),
+                        'bandes_in_tiff': resultat_bande.get('bandes'),
+                    }
+                    
+                    if tuile_existante:
+                        # Mettre à jour la tuile existante
+                        tuile_existante.metadata = metadata
+                        tuiles_a_mettre_a_jour.append({
+                            'tuile': tuile_existante,
+                            'chemin_final': chemin_final,
+                            'nom_fichier_unique': nom_fichier_unique,
+                            'metadata': metadata
+                        })
+                    else:
+                        # Créer une nouvelle tuile
+                        nouvelle_tuile = TuileZone(
+                            zone=zone,
+                            annee=annee,
+                            date_debut=date_debut_image,
+                            date_fin=date_fin_image,
+                            nom_bande=nom_bande,
+                            resolution=resolution,
+                            metadata=metadata
+                        )
+                        tuiles_a_creer.append({
+                            'tuile': nouvelle_tuile,
+                            'chemin_final': chemin_final,
+                            'nom_fichier_unique': nom_fichier_unique,
+                            'metadata': metadata
+                        })
+                
+                # OPTIMISATION: Bulk create pour les nouvelles tuiles
+                if tuiles_a_creer:
+                    from django.db import transaction
+                    with transaction.atomic():
+                        # Créer les objets en bulk (sans les fichiers)
+                        tuiles_objets = [item['tuile'] for item in tuiles_a_creer]
+                        TuileZone.objects.bulk_create(tuiles_objets, ignore_conflicts=True)
                         
-                        # Sauvegarder les métadonnées
-                        bbox_data = resultat_bande.get('bbox')
-                        metadata = {
-                            'bbox': bbox_data,
-                            'dimensions': resultat_bande.get('size'),
-                            'resolution': resolution,
-                            'image_date': str(image_date),
-                            'bande_index': resultat_bande.get('bande_index'),
-                            'bandes_in_tiff': resultat_bande.get('bandes'),
-                        }
-                        tuile.metadata = metadata
-                        tuile.save()
-                        print(f"      ✅ Métadonnées sauvegardées: bbox={bbox_data}, dimensions={metadata.get('dimensions')}")
+                        # Sauvegarder les fichiers individuellement (nécessaire pour FileField)
+                        for item in tuiles_a_creer:
+                            tuile = item['tuile']
+                            # Recharger depuis la DB pour obtenir l'ID
+                            try:
+                                tuile = TuileZone.objects.get(
+                                    zone=zone,
+                                    annee=annee,
+                                    date_debut=date_debut_image,
+                                    date_fin=date_fin_image,
+                                    nom_bande=tuile.nom_bande,
+                                    resolution=resolution
+                                )
+                                with open(item['chemin_final'], 'rb') as f:
+                                    tuile.fichier.save(item['nom_fichier_unique'], File(f), save=False)
+                                tuile.metadata = item['metadata']
+                                tuile.save()
+                                tuiles_crees += 1
+                                print(f"      ✅ Fichier sauvegardé dans le modèle TuileZone pour {tuile.nom_bande}")
+                            except TuileZone.DoesNotExist:
+                                print(f"      ⚠️ Tuile non trouvée après bulk_create pour {item['tuile'].nom_bande}")
+                            except Exception as e:
+                                print(f"      ❌ Erreur lors de la sauvegarde du fichier pour {item['tuile'].nom_bande}: {e}")
+                                import traceback
+                                traceback.print_exc()
+                
+                # OPTIMISATION: Bulk update pour les tuiles existantes
+                if tuiles_a_mettre_a_jour:
+                    from django.db import transaction
+                    with transaction.atomic():
+                        for item in tuiles_a_mettre_a_jour:
+                            tuile = item['tuile']
+                            try:
+                                with open(item['chemin_final'], 'rb') as f:
+                                    tuile.fichier.save(item['nom_fichier_unique'], File(f), save=False)
+                                tuile.metadata = item['metadata']
+                                tuile.save()
+                                tuiles_crees += 1
+                                print(f"      ✅ Fichier mis à jour dans le modèle TuileZone pour {tuile.nom_bande}")
+                            except Exception as e:
+                                print(f"      ❌ Erreur lors de la mise à jour du fichier pour {tuile.nom_bande}: {e}")
+                                import traceback
+                                traceback.print_exc()
                         
-                        tuiles_crees += 1
-                    except Exception as e:
-                        print(f"      ❌ Erreur lors de la sauvegarde dans le modèle: {e}")
-                        import traceback
-                        traceback.print_exc()
-                        continue
-                else:
-                    print(f"      ⚠️ Fichier introuvable ou chemin invalide pour la bande {nom_bande}")
-                    print(f"         file_path={file_path}")
-                    print(f"         resultat_bande keys: {resultat_bande.keys() if isinstance(resultat_bande, dict) else 'N/A'}")
+                        # Bulk update des métadonnées (si plusieurs tuiles à mettre à jour)
+                        if len(tuiles_a_mettre_a_jour) > 1:
+                            tuiles_objets = [item['tuile'] for item in tuiles_a_mettre_a_jour]
+                            TuileZone.objects.bulk_update(tuiles_objets, ['metadata'], batch_size=50)
+                
+                print(f"✅ {tuiles_crees} tuile(s) complète(s) sauvegardée(s) pour {image_date}")
+                return str(image_date), tuiles_crees
+                
+            except Exception as e:
+                print(f"❌ ERREUR lors du téléchargement des bandes pour {image_date}: {e}")
+                import traceback
+                traceback.print_exc()
+                return str(image_date), 0
+        
+        # OPTIMISATION: Paralléliser avec ThreadPoolExecutor (3-5 workers pour éviter rate limits)
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        max_workers = min(5, len(images_a_telecharger))  # Max 5 workers pour éviter rate limits Sentinel Hub
+        
+        print(f"🚀 Parallélisation du téléchargement avec {max_workers} worker(s)")
+        
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            # Soumettre toutes les tâches
+            futures = {executor.submit(_telecharger_image, img_data): img_data for img_data in images_a_telecharger}
             
-            resultats_par_date[str(image_date)] = tuiles_crees
-            print(f"✅ {tuiles_crees} tuile(s) complète(s) sauvegardée(s) pour {image_date}")
+            # Traiter les résultats au fur et à mesure
+            for future in as_completed(futures):
+                img_data = futures[future]
+                try:
+                    image_date_str, tuiles_crees = future.result()
+                    resultats_par_date[image_date_str] = tuiles_crees
+                except Exception as e:
+                    image_date = img_data['image_date']
+                    print(f"❌ Erreur lors du traitement de l'image {image_date}: {e}")
+                    resultats_par_date[str(image_date)] = 0
+        
+        # Si demandé, découper automatiquement toutes les parcelles depuis les tuiles
+        if decouper_parcelles_auto:
+            print(f"\n{'='*80}")
+            print(f"🔪 Découpage automatique des parcelles depuis les tuiles complètes...")
+            print(f"{'='*80}\n")
+            resultats_decoupage = self.decouper_toutes_parcelles_zone_depuis_tuiles(
+                zone=zone,
+                annee=annee,
+                resolution=resolution,
+                force=force
+            )
+            resultats_par_date['decoupage_parcelles'] = resultats_decoupage
         
         return resultats_par_date
     
@@ -4482,13 +4739,32 @@ class CultureIdentificationService:
         
         # Découper chaque date
         for date_key, tuiles_date in tuiles_par_date.items():
-            # Récupérer le bbox de la première tuile (toutes les tuiles d'une même date ont le même bbox)
+            # Récupérer le bbox réel depuis le premier fichier TIFF (plus fiable que les métadonnées)
             tuile_ref = tuiles_date[0]
-            bbox_tuile = tuile_ref.metadata.get('bbox')
+            bbox_tuile_date = None
             
-            if not bbox_tuile or len(bbox_tuile) != 4:
+            # Essayer de lire le bbox réel depuis le fichier TIFF
+            if tuile_ref.fichier and os.path.exists(tuile_ref.fichier.path):
+                try:
+                    import rasterio
+                    with rasterio.open(tuile_ref.fichier.path) as src:
+                        tiff_bounds = src.bounds
+                        bbox_tuile_date = [tiff_bounds.left, tiff_bounds.bottom, tiff_bounds.right, tiff_bounds.top]
+                        print(f"📐 Bbox réel lu depuis TIFF pour date {date_key}: {bbox_tuile_date}")
+                except Exception as e:
+                    print(f"⚠️ Impossible de lire le bbox depuis le TIFF: {e}")
+            
+            # Fallback: utiliser les métadonnées
+            if not bbox_tuile_date:
+                bbox_tuile_date = tuile_ref.metadata.get('bbox')
+            
+            if not bbox_tuile_date or len(bbox_tuile_date) != 4:
                 print(f"⚠️ Bbox invalide pour la tuile {tuile_ref.id}")
                 continue
+            
+            # Utiliser ce bbox pour toutes les tuiles de cette date
+            bbox_tuile = bbox_tuile_date
+            print(f"📐 Bbox utilisé pour toutes les tuiles de la date {date_key}: {bbox_tuile}")
             
             # Découper chaque bande
             for tuile in tuiles_date:
@@ -4510,6 +4786,8 @@ class CultureIdentificationService:
                 
                 try:
                     # Charger l'image de la tuile complète
+                    # Les fichiers TIFF peuvent être multi-bandes, utiliser rasterio
+                    import rasterio
                     from PIL import Image
                     import numpy as np
                     
@@ -4518,10 +4796,119 @@ class CultureIdentificationService:
                         print(f"⚠️ Fichier tuile introuvable: {tuile_path}")
                         continue
                     
-                    img_tuile = Image.open(tuile_path).convert('L')
-                    img_array = np.array(img_tuile, dtype=np.float32)
+                    # Déterminer le format du fichier
+                    is_tiff = tuile_path.lower().endswith(('.tif', '.tiff'))
+                    img_array = None
+                    # Utiliser le bbox réel du TIFF si disponible (déjà lu pour la date), sinon celui des métadonnées
+                    bbox_tuile_utilise = bbox_tuile  # Ce bbox est déjà le bbox réel du TIFF si lu au début de la boucle date
+                    
+                    if is_tiff:
+                        # Ouvrir le fichier TIFF avec rasterio
+                        try:
+                            with rasterio.open(tuile_path) as src:
+                                # IMPORTANT: Utiliser le bbox réel du fichier TIFF, pas celui des métadonnées
+                                # Le bbox réel correspond aux dimensions de l'image lue
+                                tiff_bounds = src.bounds  # (left, bottom, right, top)
+                                bbox_tuile_reel = [tiff_bounds.left, tiff_bounds.bottom, tiff_bounds.right, tiff_bounds.top]
+                                
+                                # Déterminer quelle bande lire
+                                bande_index = None
+                                
+                                # Vérifier les métadonnées de la tuile pour trouver l'index de la bande
+                                metadata = tuile.metadata or {}
+                                bande_index_map = metadata.get('bande_index_map', {})
+                                
+                                if bande_index_map and tuile.nom_bande in bande_index_map:
+                                    # Utiliser le mapping depuis les métadonnées
+                                    idx_from_map = bande_index_map[tuile.nom_bande]
+                                    if idx_from_map is not None:
+                                        bande_index = idx_from_map + 1  # rasterio utilise 1-based indexing
+                                    else:
+                                        bande_index = None
+                                elif 'bande_index' in metadata:
+                                    # Utiliser l'index direct si disponible
+                                    idx_from_meta = metadata['bande_index']
+                                    if idx_from_meta is not None:
+                                        bande_index = idx_from_meta + 1  # rasterio utilise 1-based indexing
+                                    else:
+                                        bande_index = None
+                                else:
+                                    # Essayer de trouver la bande par description
+                                    bande_index = None
+                                    for i in range(1, src.count + 1):
+                                        desc = src.descriptions[i - 1] if src.descriptions else None
+                                        if desc:
+                                            # Format de description: "B02 - Blue" ou juste "B02"
+                                            band_name = desc.split(' - ')[0].strip()
+                                            if band_name == tuile.nom_bande:
+                                                bande_index = i
+                                                break
+                                    
+                                    # Si toujours pas trouvé, essayer de lire la première bande
+                                    if bande_index is None:
+                                        if src.count == 1:
+                                            bande_index = 1
+                                        else:
+                                            print(f"⚠️ Impossible de déterminer l'index de la bande {tuile.nom_bande} dans le TIFF")
+                                            print(f"   Le TIFF a {src.count} bande(s), descriptions: {src.descriptions}")
+                                            continue
+                                
+                                # Vérifier que l'index est valide
+                                if bande_index is None:
+                                    print(f"⚠️ Impossible de déterminer l'index de la bande {tuile.nom_bande}")
+                                    print(f"   bande_index_map: {bande_index_map}")
+                                    print(f"   metadata bande_index: {metadata.get('bande_index')}")
+                                    print(f"   descriptions: {src.descriptions}")
+                                    continue
+                                
+                                if bande_index < 1 or bande_index > src.count:
+                                    print(f"⚠️ Index de bande invalide: {bande_index} (TIFF a {src.count} bande(s))")
+                                    continue
+                                
+                                # Lire la bande spécifique
+                                img_array = src.read(bande_index).astype(np.float32)
+                                
+                                # Convertir en 2D si nécessaire (rasterio peut retourner 3D)
+                                if len(img_array.shape) == 3:
+                                    img_array = img_array[0, :, :]
+                                elif len(img_array.shape) != 2:
+                                    print(f"⚠️ Format d'image non supporté: shape {img_array.shape}")
+                                    continue
+                                
+                                # Le bbox réel du TIFF est déjà dans bbox_tuile (lu au début de la boucle date)
+                                # Vérifier que c'est bien le même
+                                if abs(bbox_tuile_reel[0] - bbox_tuile[0]) > 1e-6 or abs(bbox_tuile_reel[1] - bbox_tuile[1]) > 1e-6:
+                                    print(f"⚠️ Bbox réel du TIFF différent du bbox de la date pour {tuile.nom_bande}")
+                                    print(f"   Bbox date: {bbox_tuile}")
+                                    print(f"   Bbox TIFF: {bbox_tuile_reel}")
+                                    bbox_tuile_utilise = bbox_tuile_reel
+                                else:
+                                    bbox_tuile_utilise = bbox_tuile
+                        except Exception as e:
+                            print(f"⚠️ Erreur lors de la lecture du TIFF avec rasterio: {e}")
+                            print(f"   Tentative avec PIL en fallback...")
+                            # Fallback: essayer avec PIL
+                            try:
+                                img_tuile = Image.open(tuile_path).convert('L')
+                                img_array = np.array(img_tuile, dtype=np.float32)
+                            except Exception as e2:
+                                print(f"⚠️ Erreur également avec PIL: {e2}")
+                                continue
+                    else:
+                        # Fichier PNG ou autre format, utiliser PIL
+                        try:
+                            img_tuile = Image.open(tuile_path).convert('L')
+                            img_array = np.array(img_tuile, dtype=np.float32)
+                        except Exception as e:
+                            print(f"⚠️ Erreur lors de la lecture du fichier avec PIL: {e}")
+                            continue
+                    
+                    if img_array is None:
+                        print(f"⚠️ Impossible de charger l'image depuis {tuile_path}")
+                        continue
                     
                     # Découper selon la géométrie de la parcelle
+                    # Utiliser le bbox réel du TIFF si disponible, sinon celui des métadonnées
                     chemin_decoupe = os.path.join(
                         save_dir_parcelle,
                         f"{parcelle.code_parcelle}_{date_key}_{tuile.nom_bande}_{resolution}m.png"
@@ -4529,21 +4916,52 @@ class CultureIdentificationService:
                     
                     resultat_decoupe = self.sentinel_service._decouper_image_parcelle(
                         img_array,
-                        bbox_tuile,
+                        bbox_tuile_utilise,
                         parcelle.geometry,
                         chemin_decoupe
                     )
                     
                     if resultat_decoupe:
-                        # Créer ou mettre à jour la BandeSentinel
-                        bande, created = BandeSentinel.objects.get_or_create(
-                            analyse=analyse,
-                            date_debut=tuile.date_debut,
-                            date_fin=tuile.date_fin,
-                            nom_bande=tuile.nom_bande,
-                            resolution=tuile.resolution,
-                            defaults={'tuile_zone': tuile}
-                        )
+                        # OPTIMISATION: Créer ou mettre à jour la BandeSentinel avec gestion thread-safe
+                        from django.db import transaction, IntegrityError
+                        
+                        try:
+                            bande = BandeSentinel.objects.get(
+                                analyse=analyse,
+                                date_debut=tuile.date_debut,
+                                date_fin=tuile.date_fin,
+                                nom_bande=tuile.nom_bande,
+                                resolution=tuile.resolution
+                            )
+                            created = False
+                        except BandeSentinel.DoesNotExist:
+                            # Créer la bande dans une transaction pour éviter les conflits de race condition
+                            try:
+                                with transaction.atomic():
+                                    bande = BandeSentinel.objects.create(
+                                        analyse=analyse,
+                                        date_debut=tuile.date_debut,
+                                        date_fin=tuile.date_fin,
+                                        nom_bande=tuile.nom_bande,
+                                        resolution=tuile.resolution,
+                                        tuile_zone=tuile
+                                    )
+                                    created = True
+                            except IntegrityError:
+                                # Un autre worker a créé la bande entre temps, la récupérer
+                                try:
+                                    bande = BandeSentinel.objects.get(
+                                        analyse=analyse,
+                                        date_debut=tuile.date_debut,
+                                        date_fin=tuile.date_fin,
+                                        nom_bande=tuile.nom_bande,
+                                        resolution=tuile.resolution
+                                    )
+                                    created = False
+                                except BandeSentinel.DoesNotExist:
+                                    # Erreur inattendue, passer à la suivante
+                                    print(f"⚠️ Erreur: Impossible de créer ou récupérer la bande {tuile.nom_bande}")
+                                    continue
                         
                         if not bande.fichier or force:
                             with open(resultat_decoupe, 'rb') as f:
@@ -4568,4 +4986,102 @@ class CultureIdentificationService:
         
         print(f"✅ {bandes_crees} bande(s) créée(s) pour la parcelle {parcelle.code_parcelle}")
         return bandes_crees
+    
+    def decouper_toutes_parcelles_zone_depuis_tuiles(self, zone, annee, resolution=10, force=False):
+        """
+        Découpe automatiquement toutes les parcelles d'une zone depuis les tuiles complètes
+        et relie les bandes aux analyses pour permettre les analyses ML.
+        
+        Cette fonction s'assure que toutes les parcelles qui intersectent avec la zone
+        (y compris celles coupées par les bordures) ont leurs bandes découpées et reliées
+        aux analyses.
+        
+        Args:
+            zone: ZoneAnalyse
+            annee: Année d'analyse
+            resolution: Résolution en mètres (10, 20, ou 60)
+            force: Si True, force le redécoupage même si les bandes existent déjà
+        
+        Returns:
+            Dict avec le nombre de bandes créées par parcelle
+        """
+        from .models import TelepacParcelle, AnalyseCulture
+        
+        print(f"🔪 [decouper_toutes_parcelles_zone_depuis_tuiles] Début pour zone {zone.id}, année {annee}, résolution {resolution}m")
+        
+        # Vérifier que les tuiles complètes existent pour cette zone
+        tuiles_zone = TuileZone.objects.filter(
+            zone=zone,
+            annee=annee,
+            resolution=resolution
+        )
+        
+        if not tuiles_zone.exists():
+            print(f"⚠️ Aucune tuile complète trouvée pour la zone {zone.id}, année {annee}, résolution {resolution}m")
+            print(f"   Veuillez d'abord télécharger les tuiles complètes avec telecharger_tuiles_completes_zone()")
+            return {}
+        
+        print(f"📦 {tuiles_zone.count()} tuile(s) complète(s) trouvée(s) pour la zone {zone.id}")
+        
+        # Récupérer toutes les parcelles qui intersectent avec la zone
+        # Utiliser la géométrie de la zone pour trouver toutes les parcelles, y compris celles coupées par les bordures
+        parcelles = TelepacParcelle.objects.filter(
+            annee=annee,
+            geometry__intersects=zone.geometry
+        )
+        
+        if not parcelles.exists():
+            print(f"⚠️ Aucune parcelle trouvée pour la zone {zone.id} et l'année {annee}")
+            return {}
+        
+        print(f"📐 {parcelles.count()} parcelle(s) trouvée(s) pour la zone {zone.id}")
+        
+        resultats_par_parcelle = {}
+        total_bandes_crees = 0
+        
+        # Découper chaque parcelle depuis les tuiles complètes
+        for idx, parcelle in enumerate(parcelles, 1):
+            print(f"\n{'='*80}")
+            print(f"🔪 Parcelle {idx}/{parcelles.count()}: {parcelle.code_parcelle}")
+            
+            try:
+                # S'assurer que l'analyse existe pour cette parcelle
+                analyse, _ = AnalyseCulture.objects.get_or_create(
+                    parcelle=parcelle,
+                    annee=annee,
+                    defaults={'zone': zone}
+                )
+                
+                # Mettre à jour la zone si elle n'était pas définie
+                if not analyse.zone:
+                    analyse.zone = zone
+                    analyse.save()
+                
+                # Découper la parcelle depuis les tuiles complètes
+                bandes_crees = self.decouper_parcelle_depuis_tuiles(
+                    parcelle=parcelle,
+                    zone=zone,
+                    annee=annee,
+                    resolution=resolution,
+                    force=force
+                )
+                
+                resultats_par_parcelle[parcelle.code_parcelle] = bandes_crees
+                total_bandes_crees += bandes_crees
+                
+                print(f"✅ {bandes_crees} bande(s) créée(s) pour la parcelle {parcelle.code_parcelle}")
+                
+            except Exception as e:
+                print(f"❌ Erreur lors du découpage de la parcelle {parcelle.code_parcelle}: {e}")
+                import traceback
+                traceback.print_exc()
+                resultats_par_parcelle[parcelle.code_parcelle] = 0
+                continue
+        
+        print(f"\n{'='*80}")
+        print(f"✅ Découpage terminé pour {parcelles.count()} parcelle(s)")
+        print(f"📊 Total: {total_bandes_crees} bande(s) créée(s)")
+        print(f"{'='*80}\n")
+        
+        return resultats_par_parcelle
 

@@ -1,5 +1,6 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from . import views
 from .views import (
     TelepacParcelleViewSet, 
     ZoneAnalyseViewSet, 
@@ -32,6 +33,7 @@ urlpatterns = [
     path('bandes/stats/', bandes_stats_view, name='bandes-stats'),
     path('bandes/<int:bande_id>/tile/<int:z>/<int:x>/<int:y>.png', bande_tile_view, name='bande-tile'),
     path('bandes/<int:bande_id>/tilejson/', bande_tilejson_view, name='bande-tilejson'),
+    path('media-range/<path:path>', views.media_range_view, name='media-range'),
     path('tuiles-zone/minimal/', tuiles_zone_minimal_list_view, name='tuiles-zone-minimal'),
     path('tuiles-zone/stats/', tuiles_zone_stats_view, name='tuiles-zone-stats'),
     path('tuiles-zone/<int:tuile_id>/tile/<int:z>/<int:x>/<int:y>.png', tuile_zone_tile_view, name='tuile-zone-tile'),

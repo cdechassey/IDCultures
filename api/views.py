@@ -6,7 +6,7 @@ from rest_framework.pagination import PageNumberPagination
 from django.contrib.gis.geos import GEOSGeometry
 from django.views.generic import TemplateView
 from django.db.models import Count, Q
-from django.http import HttpResponse, Http404
+from django.http import HttpResponse, Http404, FileResponse
 from django.views.decorators.cache import cache_control
 from django.views.decorators.http import require_http_methods
 from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel, TuileZone
@@ -1278,9 +1278,9 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
     relative_path = file_path[len(str(media_root)):].lstrip('/')
     
     # Construire l'URL du fichier pour titiler
-    # Utiliser file:// avec le chemin absolu dans le conteneur
-    # Le montage .:/app dans docker-compose permet d'accéder aux fichiers
-    file_url = f"file:///app/media/{relative_path}"
+    # Utiliser un proxy HTTP avec support Range pour que titiler (autre conteneur) puisse lire le fichier
+    django_media_base = os.getenv('DJANGO_MEDIA_PROXY_URL', 'http://django:8000/api/media-range')
+    file_url = f"{django_media_base}/{relative_path}"
     
     # URL de base de titiler
     titiler_base_url = os.getenv('TITILER_URL', 'http://titiler:8080')
@@ -1291,40 +1291,9 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
     max_val = request.query_params.get('max')
     mask_parcelles = request.query_params.get('mask_parcelles', 'false').lower() == 'true'
     
-    # #region agent log
     import json
     import os
     debug_log_path = '/app/.cursor/debug.log'
-    try:
-        os.makedirs('/app/.cursor', exist_ok=True)
-        # Logger aussi la query string brute pour voir ce qui est reçu
-        query_string_raw = request.META.get('QUERY_STRING', '')
-        with open(debug_log_path, 'a') as f:
-            f.write(json.dumps({
-                'sessionId': 'debug-session',
-                'runId': 'run3',
-                'hypothesisId': 'A',
-                'location': 'api/views.py:1288',
-                'message': 'Paramètres de normalisation reçus',
-                'data': {
-                    'normalize': normalize, 
-                    'min_val': min_val, 
-                    'max_val': max_val, 
-                    'mask_parcelles': mask_parcelles, 
-                    'tuile_id': tuile_id, 
-                    'z': z, 
-                    'x': x, 
-                    'y': y,
-                    'query_string_raw': query_string_raw,
-                    'all_params': dict(request.query_params)
-                },
-                'timestamp': int(__import__('time').time() * 1000)
-            }) + '\n')
-    except Exception as e:
-        import sys
-        sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
-    # #endregion
-    
     # Construire les paramètres pour titiler
     params = {'url': file_url}
     
@@ -1337,127 +1306,50 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
     # Les fichiers TuileZone sont généralement multi-bandes
     # bande_index dans metadata est 0-based, titiler attend 1-based
     if bande_index is not None:
-        # Convertir de 0-based à 1-based pour titiler
-        bidx = bande_index + 1
-        # Titiler attend bidx comme une liste d'entiers
+        bidx = bande_index + 1  # titiler attend 1-based
         params['bidx'] = [bidx]
-        # #region agent log
-        try:
-            with open(debug_log_path, 'a') as f:
-                f.write(json.dumps({
-                    'sessionId': 'debug-session',
-                    'runId': 'run1',
-                    'hypothesisId': 'B',
-                    'location': 'api/views.py:1309',
-                    'message': 'bidx ajouté depuis metadata',
-                    'data': {'bande_index': bande_index, 'bidx': bidx, 'nom_bande': tuile.nom_bande},
-                    'timestamp': int(__import__('time').time() * 1000)
-                }) + '\n')
-        except Exception as e:
-            import sys
-            sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
-        # #endregion
-    else:
-        # #region agent log
-        try:
-            with open(debug_log_path, 'a') as f:
-                f.write(json.dumps({
-                    'sessionId': 'debug-session',
-                    'runId': 'run1',
-                    'hypothesisId': 'B',
-                    'location': 'api/views.py:1314',
-                    'message': 'Pas de bande_index dans metadata',
-                    'data': {'nom_bande': tuile.nom_bande, 'metadata': metadata},
-                    'timestamp': int(__import__('time').time() * 1000)
-                }) + '\n')
-        except Exception as e:
-            import sys
-            sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
-        # #endregion
     
     # Titiler supporte rescale pour la normalisation
     if normalize and min_val and max_val:
-        # Les valeurs min/max reçues sont en 0-255 (percentiles calculés depuis les stats)
-        # Mais titiler attend les valeurs brutes du TIFF (qui sont en float 0-1)
-        # Utiliser les valeurs min/max globales au lieu des percentiles pour éviter les tuiles noires
-        # à fort zoom où certaines tuiles peuvent avoir des valeurs hors de la plage percentile
         metadata = tuile.metadata or {}
         if 'min_raw' in metadata and 'max_raw' in metadata:
-            # Utiliser directement les valeurs min/max brutes de titiler (plage complète)
             min_val_normalized = metadata['min_raw']
             max_val_normalized = metadata['max_raw']
         elif 'percentile_2_raw' in metadata and 'percentile_98_raw' in metadata:
-            # Fallback : utiliser les percentiles si min/max ne sont pas disponibles
             min_val_normalized = metadata['percentile_2_raw']
             max_val_normalized = metadata['percentile_98_raw']
         else:
-            # Fallback : convertir depuis 0-255
             min_val_normalized = float(min_val) / 255.0
             max_val_normalized = float(max_val) / 255.0
         
         params['rescale'] = f"{min_val_normalized},{max_val_normalized}"
-        
-        # #region agent log
-        try:
-            import json
-            debug_log_path = '/app/.cursor/debug.log'
-            with open(debug_log_path, 'a') as f:
-                f.write(json.dumps({
-                    'sessionId': 'debug-session',
-                    'runId': 'run4',
-                    'hypothesisId': 'K,L',
-                    'location': 'api/views.py:1318',
-                    'message': 'rescale ajouté avec conversion',
-                    'data': {
-                        'z': z, 'x': x, 'y': y,
-                        'min_val': min_val, 'max_val': max_val, 
-                        'min_val_normalized': min_val_normalized, 
-                        'max_val_normalized': max_val_normalized, 
-                        'rescale': params['rescale'],
-                        'has_raw_percentiles': 'percentile_2_raw' in metadata
-                    },
-                    'timestamp': int(__import__('time').time() * 1000)
-                }) + '\n')
-        except: pass
-        # #endregion
-        # #region agent log
-        try:
-            with open(debug_log_path, 'a') as f:
-                f.write(json.dumps({
-                    'sessionId': 'debug-session',
-                    'runId': 'run1',
-                    'hypothesisId': 'D',
-                    'location': 'api/views.py:1318',
-                    'message': 'rescale ajouté aux params',
-                    'data': {'rescale': params['rescale'], 'min_val': min_val, 'max_val': max_val, 'normalize': normalize},
-                    'timestamp': int(__import__('time').time() * 1000)
-                }) + '\n')
-        except Exception as e:
-            import sys
-            sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
-        # #endregion
-    else:
-        # #region agent log
-        try:
-            with open(debug_log_path, 'a') as f:
-                f.write(json.dumps({
-                    'sessionId': 'debug-session',
-                    'runId': 'run1',
-                    'hypothesisId': 'D',
-                    'location': 'api/views.py:1320',
-                    'message': 'rescale NON ajouté',
-                    'data': {'normalize': normalize, 'min_val': min_val, 'max_val': max_val},
-                    'timestamp': int(__import__('time').time() * 1000)
-                }) + '\n')
-        except Exception as e:
-            import sys
-            sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
-        # #endregion
     
     # Construire l'URL complète vers titiler
     # urllib.parse.urlencode avec doseq=True pour gérer les listes (bidx)
     query_string = urllib.parse.urlencode(params, doseq=True)
     titiler_url = f"{titiler_base_url}/cog/tiles/{z}/{x}/{y}?{query_string}"
+    
+    # Vérifier l'existence du fichier avant l'appel titiler
+    try:
+        file_exists = os.path.exists(file_path)
+        file_size = os.path.getsize(file_path) if file_exists else None
+        with open(debug_log_path, 'a') as f:
+            f.write(json.dumps({
+                'sessionId': 'debug-session',
+                'runId': 'run7',
+                'hypothesisId': 'F',
+                'location': 'api/views.py:1478',
+                'message': 'Vérification fichier avant titiler',
+                'data': {
+                    'file_path': file_path,
+                    'file_exists': file_exists,
+                    'file_size': file_size
+                },
+                'timestamp': int(__import__('time').time() * 1000)
+            }) + '\n')
+    except Exception as e:
+        import sys
+        sys.stderr.write(f"DEBUG LOG ERROR: {e}\n")
     
     # #region agent log
     try:
@@ -1497,7 +1389,9 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
                             'z': z, 'x': x, 'y': y,
                             'tuile_id': tuile_id,
                             'file_url': file_url,
-                            'titiler_url': titiler_url
+                            'titiler_url': titiler_url,
+                            'status_code': response.status_code,
+                            'response_text': response.text[:500] if hasattr(response, 'text') else None
                         },
                         'timestamp': int(__import__('time').time() * 1000)
                     }) + '\n')
@@ -1513,6 +1407,27 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
             transparent_response = HttpResponse(output.read(), content_type='image/png')
             transparent_response['Cache-Control'] = 'public, max-age=3600'
             return transparent_response
+        
+        # Gérer autres codes d'erreur HTTP
+        if response.status_code >= 400:
+            try:
+                with open(debug_log_path, 'a') as f:
+                    f.write(json.dumps({
+                        'sessionId': 'debug-session',
+                        'runId': 'run7',
+                        'hypothesisId': 'N',
+                        'location': 'api/views.py:1510',
+                        'message': 'Réponse titiler non 200',
+                        'data': {
+                            'z': z, 'x': x, 'y': y,
+                            'tuile_id': tuile_id,
+                            'status_code': response.status_code,
+                            'response_text': response.text[:500] if hasattr(response, 'text') else None,
+                            'file_exists': 'file_exists' in locals() and file_exists
+                        },
+                        'timestamp': int(__import__('time').time() * 1000)
+                    }) + '\n')
+            except: pass
         
         response.raise_for_status()
         
@@ -1730,6 +1645,7 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
                                 
                                 if coords:
                                     pixel_coords = []
+                                    sample_coords = []
                                     for coord_pair in coords:
                                         if len(coord_pair) >= 2:
                                             lon, lat = coord_pair[0], coord_pair[1]
@@ -1738,10 +1654,48 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
                                             px = max(0, min(255, px))
                                             py = max(0, min(255, py))
                                             pixel_coords.append((px, py))
+                                            if len(sample_coords) < 3:
+                                                sample_coords.append({
+                                                    'lon': lon, 'lat': lat,
+                                                    'px': px, 'py': py,
+                                                    'in_bounds': tile_min_lon <= lon <= tile_max_lon and tile_min_lat <= lat <= tile_max_lat
+                                                })
                                     
                                     if len(pixel_coords) >= 3:
                                         draw.polygon(pixel_coords, fill=255)
                                         polygons_drawn += 1
+                                        
+                                        # #region agent log
+                                        if polygons_drawn <= 2:  # Log seulement les 2 premières parcelles
+                                            try:
+                                                import json
+                                                debug_log_path = '/app/.cursor/debug.log'
+                                                with open(debug_log_path, 'a') as f:
+                                                    f.write(json.dumps({
+                                                        'sessionId': 'debug-session',
+                                                        'runId': 'run7',
+                                                        'hypothesisId': 'B',
+                                                        'location': 'api/views.py:1742',
+                                                        'message': 'Parcelle convertie en pixels',
+                                                        'data': {
+                                                            'z': z, 'x': x, 'y': y,
+                                                            'parcelle_id': parcelle.id,
+                                                            'parcelle_code': parcelle.code_parcelle,
+                                                            'sample_coords': sample_coords,
+                                                            'pixel_coords_count': len(pixel_coords),
+                                                            'lon_range': lon_range,
+                                                            'lat_range': lat_range,
+                                                            'tile_bounds': {
+                                                                'min_lon': tile_min_lon,
+                                                                'min_lat': tile_min_lat,
+                                                                'max_lon': tile_max_lon,
+                                                                'max_lat': tile_max_lat
+                                                            }
+                                                        },
+                                                        'timestamp': int(__import__('time').time() * 1000)
+                                                    }) + '\n')
+                                            except: pass
+                                        # #endregion
                             except Exception as e:
                                 # #region agent log
                                 try:
@@ -1794,6 +1748,29 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
                         mask_array_check = np.array(mask)
                         white_pixels_count = np.sum(mask_array_check == 255)
                         
+                        # #region agent log
+                        try:
+                            import json
+                            debug_log_path = '/app/.cursor/debug.log'
+                            with open(debug_log_path, 'a') as f:
+                                f.write(json.dumps({
+                                    'sessionId': 'debug-session',
+                                    'runId': 'run7',
+                                    'hypothesisId': 'C',
+                                    'location': 'api/views.py:1795',
+                                    'message': 'Vérification du masque avant application',
+                                    'data': {
+                                        'z': z, 'x': x, 'y': y,
+                                        'white_pixels_count': int(white_pixels_count),
+                                        'mask_total_pixels': mask_array_check.size,
+                                        'mask_shape': list(mask_array_check.shape),
+                                        'will_apply_mask': white_pixels_count > 0
+                                    },
+                                    'timestamp': int(__import__('time').time() * 1000)
+                                }) + '\n')
+                        except: pass
+                        # #endregion
+                        
                         if white_pixels_count == 0:
                             # Pas de parcelles dans cette tuile, retourner une tuile transparente
                             tile_img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
@@ -1841,14 +1818,68 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
                                 tile_img = tile_img_rgb.convert('RGBA')
                                 
                                 # Appliquer le masque sur l'alpha
-                                alpha = np.array(tile_img.split()[3], dtype=np.float32)
-                                alpha = (alpha * mask_arr).astype(np.uint8)
+                                alpha_before = np.array(tile_img.split()[3], dtype=np.float32)
+                                alpha_visible_before = np.sum(alpha_before > 0)
+                                
+                                alpha = (alpha_before * mask_arr).astype(np.uint8)
+                                alpha_visible_after = np.sum(alpha > 0)
+                                
+                                # #region agent log
+                                try:
+                                    import json
+                                    debug_log_path = '/app/.cursor/debug.log'
+                                    with open(debug_log_path, 'a') as f:
+                                        f.write(json.dumps({
+                                            'sessionId': 'debug-session',
+                                            'runId': 'run7',
+                                            'hypothesisId': 'D',
+                                            'location': 'api/views.py:1844',
+                                            'message': 'Application du masque avec normalisation',
+                                            'data': {
+                                                'z': z, 'x': x, 'y': y,
+                                                'alpha_visible_before': int(alpha_visible_before),
+                                                'alpha_visible_after': int(alpha_visible_after),
+                                                'mask_white_pixels': int(np.sum(mask_arr > 0)),
+                                                'tile_img_mode': tile_img.mode
+                                            },
+                                            'timestamp': int(__import__('time').time() * 1000)
+                                        }) + '\n')
+                                except: pass
+                                # #endregion
+                                
                                 rgb = tile_img.split()[:3]
                                 tile_img = Image.merge('RGBA', rgb + (Image.fromarray(alpha, mode='L'),))
                             else:
                                 # Pas de normalisation, appliquer juste le masque
-                                alpha = np.array(tile_img.split()[3], dtype=np.float32)
-                                alpha = (alpha * mask_arr).astype(np.uint8)
+                                alpha_before = np.array(tile_img.split()[3], dtype=np.float32)
+                                alpha_visible_before = np.sum(alpha_before > 0)
+                                
+                                alpha = (alpha_before * mask_arr).astype(np.uint8)
+                                alpha_visible_after = np.sum(alpha > 0)
+                                
+                                # #region agent log
+                                try:
+                                    import json
+                                    debug_log_path = '/app/.cursor/debug.log'
+                                    with open(debug_log_path, 'a') as f:
+                                        f.write(json.dumps({
+                                            'sessionId': 'debug-session',
+                                            'runId': 'run7',
+                                            'hypothesisId': 'D',
+                                            'location': 'api/views.py:1850',
+                                            'message': 'Application du masque sans normalisation',
+                                            'data': {
+                                                'z': z, 'x': x, 'y': y,
+                                                'alpha_visible_before': int(alpha_visible_before),
+                                                'alpha_visible_after': int(alpha_visible_after),
+                                                'mask_white_pixels': int(np.sum(mask_arr > 0)),
+                                                'tile_img_mode': tile_img.mode
+                                            },
+                                            'timestamp': int(__import__('time').time() * 1000)
+                                        }) + '\n')
+                                except: pass
+                                # #endregion
+                                
                                 rgb = tile_img.split()[:3]
                                 tile_img = Image.merge('RGBA', rgb + (Image.fromarray(alpha, mode='L'),))
                         
@@ -1862,10 +1893,10 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
                             with open(debug_log_path, 'a') as f:
                                 f.write(json.dumps({
                                     'sessionId': 'debug-session',
-                                    'runId': 'run6',
-                                    'hypothesisId': 'Q',
-                                    'location': 'api/views.py:1655',
-                                    'message': 'Masque appliqué à l\'image',
+                                    'runId': 'run7',
+                                    'hypothesisId': 'E',
+                                    'location': 'api/views.py:1996',
+                                    'message': 'Image finale avant retour',
                                     'data': {
                                         'z': z, 'x': x, 'y': y,
                                         'visible_pixels_count': int(visible_pixels),
@@ -1877,6 +1908,31 @@ def tuile_zone_tile_view(request, tuile_id, z, x, y):
                         # #endregion
                 
                 # Convertir l'image masquée en PNG
+                # #region agent log
+                try:
+                    import json
+                    import numpy as np
+                    debug_log_path = '/app/.cursor/debug.log'
+                    final_alpha_check = np.array(tile_img.split()[3])
+                    final_visible = np.sum(final_alpha_check > 0)
+                    with open(debug_log_path, 'a') as f:
+                        f.write(json.dumps({
+                            'sessionId': 'debug-session',
+                            'runId': 'run7',
+                            'hypothesisId': 'E',
+                            'location': 'api/views.py:2016',
+                            'message': 'Image finale avant encodage PNG',
+                            'data': {
+                                'z': z, 'x': x, 'y': y,
+                                'final_visible_pixels': int(final_visible),
+                                'tile_img_mode': tile_img.mode,
+                                'tile_img_size': list(tile_img.size)
+                            },
+                            'timestamp': int(__import__('time').time() * 1000)
+                        }) + '\n')
+                except: pass
+                # #endregion
+                
                 output = io.BytesIO()
                 tile_img.save(output, format='PNG')
                 output.seek(0)
@@ -2773,3 +2829,52 @@ class HomeView(TemplateView):
         context['annee_reference'] = get_reference_year()
         context['annees_defaut'] = get_years_window()
         return context
+
+
+@api_view(['GET'])
+def media_range_view(request, path):
+    """
+    Sert les fichiers media avec support de l'entête HTTP Range (206 Partial Content)
+    pour permettre à titiler de télécharger en streaming.
+    """
+    import os
+    import mimetypes
+    from django.conf import settings
+    
+    file_path = os.path.join(settings.MEDIA_ROOT, path)
+    if not os.path.exists(file_path):
+        raise Http404("Fichier non trouvé")
+    
+    file_size = os.path.getsize(file_path)
+    content_type, _ = mimetypes.guess_type(file_path)
+    content_type = content_type or 'application/octet-stream'
+    
+    range_header = request.META.get('HTTP_RANGE')
+    if range_header:
+        # Exemple de header: "bytes=0-1023"
+        try:
+            ranges = range_header.strip().split('=')[1]
+            start_str, end_str = ranges.split('-')
+            start = int(start_str) if start_str else 0
+            end = int(end_str) if end_str else file_size - 1
+            end = min(end, file_size - 1)
+            start = min(start, end)
+        except Exception:
+            start, end = 0, file_size - 1
+        
+        length = end - start + 1
+        with open(file_path, 'rb') as f:
+            f.seek(start)
+            data = f.read(length)
+        
+        resp = HttpResponse(data, status=206, content_type=content_type)
+        resp['Content-Range'] = f'bytes {start}-{end}/{file_size}'
+        resp['Content-Length'] = str(length)
+        resp['Accept-Ranges'] = 'bytes'
+        return resp
+    
+    # Sans header Range, réponse complète
+    response = FileResponse(open(file_path, 'rb'), content_type=content_type)
+    response['Content-Length'] = str(file_size)
+    response['Accept-Ranges'] = 'bytes'
+    return response
