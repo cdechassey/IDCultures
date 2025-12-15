@@ -35,12 +35,36 @@
         .container {
             display: flex;
             flex: 1;
-            flex-direction: column;
+            flex-direction: row;
             overflow: hidden;
         }
         
+        .main-content {
+            display: flex;
+            flex-direction: column;
+            flex: 1;
+            min-height: 0;
+        }
+        
         .sidebar {
-            display: none; /* Masquer la sidebar */
+            width: 240px;
+            background: #f8f9fa;
+            border-right: 1px solid #dee2e6;
+            padding: 0.75rem;
+            overflow-y: auto;
+            flex-shrink: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 0.75rem;
+        }
+        
+        .sidebar-title {
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: #6c757d;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 0.25rem;
         }
         
         .map-container {
@@ -59,20 +83,20 @@
         
         .info-panel {
             background: #f8f9fa;
-            border-top: 2px solid #dee2e6;
-            padding: 0.75rem 1rem;
+            border-top: 1px solid #dee2e6;
+            padding: 0.4rem 0.6rem;
             overflow-y: auto;
-            max-height: 25vh;
+            max-height: 30vh;
             min-height: 0;
             flex-shrink: 0;
-            box-shadow: 0 -2px 8px rgba(0,0,0,0.1);
+            box-shadow: 0 -1px 4px rgba(0,0,0,0.1);
         }
         
         .timeline-container {
-            background: white;
-            border-top: 2px solid #dee2e6;
-            padding: 1rem;
-            box-shadow: 0 -2px 8px rgba(0,0,0,0.1);
+            background: #f8f9fa;
+            border-top: 1px solid #dee2e6;
+            padding: 0.4rem 0.6rem;
+            box-shadow: 0 -1px 4px rgba(0,0,0,0.1);
             z-index: 1000;
         }
         
@@ -80,33 +104,34 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 0.75rem;
+            margin-bottom: 0.3rem;
         }
         
         .timeline-title {
-            font-size: 1rem;
+            font-size: 0.8rem;
             font-weight: 600;
             color: #2c3e50;
         }
         
         .timeline-years {
             display: flex;
-            gap: 0.5rem;
+            gap: 0.3rem;
             overflow-x: auto;
-            padding: 0.5rem 0;
+            padding: 0.2rem 0;
         }
         
         .timeline-year {
-            min-width: 80px;
-            padding: 0.75rem 1rem;
-            background: #f8f9fa;
-            border: 2px solid #dee2e6;
-            border-radius: 8px;
+            min-width: 60px;
+            padding: 0.3rem 0.5rem;
+            background: white;
+            border: 1px solid #dee2e6;
+            border-radius: 4px;
             cursor: pointer;
             text-align: center;
-            transition: all 0.3s;
+            transition: all 0.2s;
             font-weight: 500;
             color: #6c757d;
+            font-size: 0.75rem;
         }
         
         .timeline-year:hover {
@@ -118,34 +143,34 @@
             background: #3498db;
             border-color: #2980b9;
             color: white;
-            transform: scale(1.05);
-            box-shadow: 0 4px 8px rgba(52, 152, 219, 0.3);
+            transform: scale(1.02);
+            box-shadow: 0 2px 4px rgba(52, 152, 219, 0.3);
         }
         
         .timeline-year-label {
-            font-size: 0.85rem;
-            margin-bottom: 0.25rem;
+            font-size: 0.7rem;
+            margin-bottom: 0.1rem;
         }
         
         .timeline-year-count {
-            font-size: 0.75rem;
+            font-size: 0.65rem;
             opacity: 0.8;
         }
         
         .timeline-controls {
             display: flex;
-            gap: 0.5rem;
+            gap: 0.3rem;
             align-items: center;
         }
         
         .timeline-btn {
-            padding: 0.5rem 1rem;
+            padding: 0.25rem 0.5rem;
             background: #3498db;
             color: white;
             border: none;
-            border-radius: 4px;
+            border-radius: 3px;
             cursor: pointer;
-            font-size: 0.85rem;
+            font-size: 0.7rem;
             transition: background 0.2s;
         }
         
@@ -264,19 +289,19 @@
             background: #3498db;
             color: white;
             border: none;
-            padding: 0.4rem 0.8rem;
-            border-radius: 4px;
+            padding: 0.25rem 0.5rem;
+            border-radius: 3px;
             cursor: pointer;
-            font-size: 0.8rem;
-            margin: 0.25rem 0;
+            font-size: 0.7rem;
+            margin: 0.15rem 0;
             width: 100%;
             transition: background 0.2s;
         }
         
         .btn-group {
             display: flex;
-            gap: 0.5rem;
-            margin-bottom: 0.5rem;
+            gap: 0.3rem;
+            margin-bottom: 0.3rem;
         }
         
         .btn-group .btn {
@@ -291,6 +316,19 @@
         .btn:disabled {
             background: #95a5a6;
             cursor: not-allowed;
+        }
+        
+        .btn-primary {
+            background: #3498db;
+        }
+        
+        .btn-primary:hover {
+            background: #2980b9;
+        }
+        
+        .btn-sm {
+            padding: 0.3rem 0.6rem;
+            font-size: 0.875rem;
         }
         
         .btn-danger {
@@ -310,25 +348,26 @@
         }
         
         .zones-list {
-            margin-top: 0.5rem;
+            margin-top: 0.3rem;
         }
         
         .zones-list h3 {
-            font-size: 0.9rem;
-            margin-bottom: 0.5rem;
+            font-size: 0.75rem;
+            margin-bottom: 0.3rem;
             color: #2c3e50;
+            font-weight: 600;
         }
         
         .zones-grid {
             display: flex;
             flex-direction: column;
-            gap: 0.5rem;
+            gap: 0.3rem;
         }
         
         .zone-item {
             background: white;
-            padding: 0.6rem;
-            border-radius: 4px;
+            padding: 0.3rem 0.4rem;
+            border-radius: 3px;
             border: 1px solid #dee2e6;
             cursor: pointer;
             transition: all 0.2s;
@@ -336,7 +375,7 @@
         
         .zone-item:hover {
             border-color: #3498db;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            box-shadow: 0 1px 2px rgba(0,0,0,0.1);
         }
         
         .zone-item.active {
@@ -345,85 +384,86 @@
         }
         
         .zone-item h3 {
-            font-size: 0.85rem;
-            margin-bottom: 0.3rem;
+            font-size: 0.7rem;
+            margin-bottom: 0.15rem;
             color: #2c3e50;
         }
         
         .zone-item p {
-            font-size: 0.75rem;
+            font-size: 0.65rem;
             color: #6c757d;
-            margin: 0.15rem 0;
+            margin: 0.1rem 0;
         }
 
         /* Panneau des tâches Celery */
         .tasks-panel {
-            margin-top: 0.75rem;
-            padding: 0.75rem;
+            margin-top: 0.4rem;
+            padding: 0.4rem;
             background: white;
             border: 1px solid #dee2e6;
-            border-radius: 6px;
+            border-radius: 3px;
         }
 
         .tasks-panel h3 {
-            font-size: 0.95rem;
-            margin-bottom: 0.5rem;
+            font-size: 0.7rem;
+            margin-bottom: 0.3rem;
             color: #2c3e50;
             display: flex;
             align-items: center;
-            gap: 0.35rem;
+            gap: 0.25rem;
+            font-weight: 600;
         }
 
         .form-inline-grid {
             display: grid;
             grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 0.4rem;
+            gap: 0.3rem;
         }
 
         .small-input {
             width: 100%;
-            padding: 0.35rem 0.5rem;
+            padding: 0.25rem 0.4rem;
             border: 1px solid #dee2e6;
-            border-radius: 4px;
-            font-size: 0.8rem;
+            border-radius: 3px;
+            font-size: 0.7rem;
         }
 
         .tasks-list {
             display: flex;
             flex-direction: column;
-            gap: 0.4rem;
-            max-height: 140px;
+            gap: 0.3rem;
+            max-height: 100px;
             overflow-y: auto;
         }
 
         .task-item {
             border: 1px solid #dee2e6;
-            border-left: 3px solid #3498db;
-            border-radius: 4px;
-            padding: 0.4rem 0.5rem;
+            border-left: 2px solid #3498db;
+            border-radius: 3px;
+            padding: 0.25rem 0.4rem;
             background: #f8f9fa;
         }
 
         .task-item .task-title {
-            font-size: 0.85rem;
+            font-size: 0.7rem;
             font-weight: 600;
             color: #2c3e50;
-            margin-bottom: 0.2rem;
+            margin-bottom: 0.15rem;
         }
 
         .task-item .task-meta {
-            font-size: 0.75rem;
+            font-size: 0.65rem;
             color: #6c757d;
             display: flex;
             justify-content: space-between;
-            gap: 0.5rem;
+            gap: 0.3rem;
         }
 
         .task-badge {
             display: inline-block;
-            padding: 0.15rem 0.35rem;
-            border-radius: 4px;
-            font-size: 0.7rem;
+            padding: 0.1rem 0.25rem;
+            border-radius: 2px;
+            font-size: 0.6rem;
             font-weight: 600;
             color: white;
         }
@@ -434,8 +474,8 @@
         .task-badge.failure { background: #e74c3c; }
         
         .analyses {
-            margin-top: 0.5rem;
-            padding-top: 0.5rem;
+            margin-top: 0.3rem;
+            padding-top: 0.3rem;
             border-top: 1px solid #dee2e6;
         }
         
@@ -444,10 +484,10 @@
             justify-content: space-between;
             align-items: center;
             cursor: pointer;
-            padding: 0.4rem 0.5rem;
+            padding: 0.25rem 0.4rem;
             background: #f8f9fa;
-            border-radius: 4px;
-            margin-bottom: 0.3rem;
+            border-radius: 3px;
+            margin-bottom: 0.25rem;
             transition: background 0.2s;
         }
         
@@ -456,13 +496,14 @@
         }
         
         .analyses-header h4 {
-            font-size: 0.85rem;
+            font-size: 0.7rem;
             color: #2c3e50;
             margin: 0;
+            font-weight: 600;
         }
         
         .analyses-toggle {
-            font-size: 0.9rem;
+            font-size: 0.75rem;
             color: #6c757d;
             transition: transform 0.3s;
         }
@@ -484,41 +525,41 @@
         
         .analyse-item {
             background: #fff;
-            padding: 0.5rem;
-            margin-bottom: 0.4rem;
-            border-radius: 4px;
-            border-left: 3px solid #3498db;
+            padding: 0.3rem 0.4rem;
+            margin-bottom: 0.3rem;
+            border-radius: 3px;
+            border-left: 2px solid #3498db;
         }
         
         .analyse-item h4 {
-            font-size: 0.8rem;
+            font-size: 0.7rem;
             color: #2c3e50;
-            margin-bottom: 0.2rem;
+            margin-bottom: 0.15rem;
         }
         
         .analyse-item p {
-            font-size: 0.75rem;
+            font-size: 0.65rem;
             color: #6c757d;
-            margin: 0.1rem 0;
+            margin: 0.08rem 0;
         }
         
         .tuiles-container {
-            margin-top: 0.4rem;
-            padding-top: 0.4rem;
+            margin-top: 0.3rem;
+            padding-top: 0.3rem;
             border-top: 1px solid #e9ecef;
         }
         
         .tuiles-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
-            gap: 0.4rem;
-            margin-top: 0.4rem;
+            grid-template-columns: repeat(auto-fill, minmax(60px, 1fr));
+            gap: 0.3rem;
+            margin-top: 0.3rem;
         }
         
         .tuile-item {
             position: relative;
             border: 1px solid #dee2e6;
-            border-radius: 3px;
+            border-radius: 2px;
             overflow: hidden;
             cursor: pointer;
             transition: transform 0.2s;
@@ -526,18 +567,18 @@
         
         .tuile-item:hover {
             transform: scale(1.05);
-            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+            box-shadow: 0 1px 4px rgba(0,0,0,0.2);
         }
         
         .tuile-item img {
             width: 100%;
-            height: 60px;
+            height: 45px;
             object-fit: cover;
         }
         
         .tuile-item .tuile-date {
-            padding: 0.2rem;
-            font-size: 0.65rem;
+            padding: 0.15rem;
+            font-size: 0.6rem;
             background: rgba(0,0,0,0.7);
             color: white;
             text-align: center;
@@ -598,41 +639,41 @@
         .info-panel-content {
             display: grid;
             grid-template-columns: auto 1fr;
-            gap: 1rem;
+            gap: 0.5rem;
             align-items: start;
         }
         
         .info-panel-left {
             display: flex;
             flex-direction: column;
-            gap: 0.5rem;
-            min-width: 200px;
+            gap: 0.3rem;
+            min-width: 180px;
         }
         
         .info-panel-right {
             flex: 1;
             overflow-y: auto;
-            max-height: calc(25vh - 2rem);
+            max-height: calc(30vh - 1rem);
         }
         
         .form-group {
-            margin-bottom: 0.5rem;
+            margin-bottom: 0.3rem;
         }
         
         .form-group label {
             display: block;
-            margin-bottom: 0.25rem;
+            margin-bottom: 0.15rem;
             font-weight: 500;
             color: #2c3e50;
-            font-size: 0.8rem;
+            font-size: 0.7rem;
         }
         
         .form-group input {
             width: 100%;
-            padding: 0.35rem 0.5rem;
+            padding: 0.25rem 0.4rem;
             border: 1px solid #dee2e6;
-            border-radius: 4px;
-            font-size: 0.85rem;
+            border-radius: 3px;
+            font-size: 0.75rem;
         }
     </style>
 </head>
@@ -657,19 +698,92 @@
     <div id="tab-parcelles" class="tab-content active">
     <div class="container">
         <div class="sidebar">
-            <!-- Sidebar masquée, contenu déplacé vers info-panel -->
+            <!-- Zone de création (visible uniquement quand un polygone est créé) -->
+            <div class="info-panel-left" id="zone-creation-panel" style="display: none; margin-bottom: 0.75rem; padding-bottom: 0.75rem; border-bottom: 1px solid #dee2e6;">
+                <div class="form-group">
+                    <label for="zone-name">Nom de la zone (optionnel)</label>
+                    <input type="text" id="zone-name" placeholder="Ex: Parcelle Nord">
+                </div>
+                
+                <!-- Encart histogramme -->
+                <div class="form-group" id="histogram-container" style="display: none; margin-top: 0.3rem;">
+                    <label>Histogramme des valeurs</label>
+                    <div style="background: white; border: 1px solid #ddd; border-radius: 3px; padding: 0.4rem;">
+                        <canvas id="histogram-canvas" style="width: 100%; height: 100px; max-height: 100px;"></canvas>
+                        <div id="histogram-stats" style="font-size: 0.65rem; color: #6c757d; margin-top: 0.3rem; text-align: center;"></div>
+                    </div>
+                </div>
+                
+                <div class="btn-group">
+                    <button class="btn" id="save-zone-btn" disabled>Enregistrer</button>
+                </div>
+            </div>
+            
+            <div class="sidebar-title">Contrôles des tuiles</div>
+            
+            <!-- Sélecteur de bande -->
+            <div class="form-group">
+                <label for="bande-select">Bande spectrale</label>
+                <select id="bande-select" style="width: 100%; padding: 0.4rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.85rem;">
+                    <option value="B04">B04 - Red (Rouge)</option>
+                    <option value="B03">B03 - Green (Vert)</option>
+                    <option value="B02">B02 - Blue (Bleu)</option>
+                    <option value="B08">B08 - NIR (Proche infrarouge)</option>
+                    <option value="B11">B11 - SWIR (Infrarouge ondes courtes)</option>
+                    <option value="B12">B12 - SWIR (Infrarouge ondes courtes)</option>
+                    <option value="B05">B05 - Vegetation red edge</option>
+                    <option value="B06">B06 - Vegetation red edge</option>
+                    <option value="B07">B07 - Vegetation red edge</option>
+                    <option value="B08A">B08A - Vegetation red edge</option>
+                    <option value="B01">B01 - Coastal aerosol</option>
+                    <option value="B09">B09 - Water vapour</option>
+                    <option value="CLP">CLP - Cloud probability</option>
+                    <option value="SCL">SCL - Scene classification</option>
+                </select>
+            </div>
+            
+            <!-- Filtre nuageux -->
+            <div class="form-group">
+                <label for="cloud-threshold" style="font-size: 0.85rem;">Seuil nuages (0-1)</label>
+                <div style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.25rem;">
+                    <input id="cloud-threshold" type="number" step="0.05" min="0" max="1" value="0.5" style="flex: 1; padding: 0.35rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.85rem;">
+                    <button class="btn btn-primary" id="btn-apply-cloud" style="padding: 0.35rem 0.6rem; font-size: 0.8rem; width: auto; margin: 0;">Appliquer</button>
+                </div>
+                <div style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem;">
+                    <input type="checkbox" id="filter-cloudy-dates" style="width: 18px; height: 18px; cursor: pointer;">
+                    <label for="filter-cloudy-dates" style="margin: 0; font-size: 0.85rem; cursor: pointer;">Masquer dates nuageuses</label>
+                </div>
+            </div>
+            
+            <!-- Carrousel de dates d'acquisition -->
+            <div class="form-group" id="date-carousel-container" style="display: none;">
+                <label style="font-size: 0.85rem;">Date d'acquisition</label>
+                <div class="date-carousel" id="date-carousel" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem;">
+                    <button class="btn btn-sm" id="date-prev" style="padding: 0.3rem 0.6rem; font-size: 0.875rem; width: auto; margin: 0;">‹</button>
+                    <div class="date-carousel-content" id="date-carousel-content" style="flex: 1; text-align: center; padding: 0.5rem; background: white; border: 1px solid #ddd; border-radius: 4px; min-height: 2.5rem; display: flex; align-items: center; justify-content: center;">
+                        <span id="date-carousel-text" style="font-weight: 600; color: #2c3e50; font-size: 0.85rem;">Aucune date disponible</span>
+                    </div>
+                    <button class="btn btn-sm" id="date-next" style="padding: 0.3rem 0.6rem; font-size: 0.875rem; width: auto; margin: 0;">›</button>
+                </div>
+                <div class="date-carousel-info" id="date-carousel-info" style="font-size: 0.7rem; color: #6c757d; margin-top: 0.25rem; text-align: center;"></div>
+            </div>
         </div>
         
-        <div class="map-container">
-            <div id="map"></div>
-            <div class="legend-container" id="legend-container">
-                <div class="legend-title">
-                    <span>🎨 Légende des cultures</span>
-                    <button class="legend-close" onclick="masquerLegende()">×</button>
+        <div class="main-content">
+            <div class="map-container">
+                <div id="map"></div>
+                <div class="legend-container" id="legend-container">
+                    <div class="legend-title">
+                        <span>🎨 Légende des cultures</span>
+                        <button class="legend-close" onclick="masquerLegende()">×</button>
+                    </div>
+                    <div id="legend-items"></div>
                 </div>
-                <div id="legend-items"></div>
             </div>
-            <div class="timeline-container" id="timeline-container" style="display: none;">
+            
+            <div class="info-panel">
+            <!-- Timeline fusionnée -->
+            <div class="timeline-container" id="timeline-container" style="display: none; margin-bottom: 0.4rem; padding-bottom: 0.4rem; border-bottom: 1px solid #dee2e6;">
                 <div class="timeline-header">
                     <div class="timeline-title">📅 Timeline des parcelles</div>
                     <div class="timeline-controls">
@@ -679,74 +793,8 @@
                 </div>
                 <div class="timeline-years" id="timeline-years"></div>
             </div>
-        </div>
-        
-        <div class="info-panel">
+            
             <div class="info-panel-content">
-                <div class="info-panel-left">
-                    <div class="form-group">
-                        <label for="zone-name">Nom de la zone (optionnel)</label>
-                        <input type="text" id="zone-name" placeholder="Ex: Parcelle Nord">
-                    </div>
-                    
-                    <div class="form-group">
-                        <label for="bande-select">Bande spectrale à afficher</label>
-                        <select id="bande-select" style="width: 100%; padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px;">
-                            <option value="B04">B04 - Red (Rouge)</option>
-                            <option value="B03">B03 - Green (Vert)</option>
-                            <option value="B02">B02 - Blue (Bleu)</option>
-                            <option value="B08">B08 - NIR (Proche infrarouge)</option>
-                            <option value="B11">B11 - SWIR (Infrarouge ondes courtes)</option>
-                            <option value="B12">B12 - SWIR (Infrarouge ondes courtes)</option>
-                            <option value="B05">B05 - Vegetation red edge</option>
-                            <option value="B06">B06 - Vegetation red edge</option>
-                            <option value="B07">B07 - Vegetation red edge</option>
-                            <option value="B08A">B08A - Vegetation red edge</option>
-                            <option value="B01">B01 - Coastal aerosol</option>
-                            <option value="B09">B09 - Water vapour</option>
-                            <option value="CLP">CLP - Cloud probability</option>
-                            <option value="SCL">SCL - Scene classification</option>
-                        </select>
-                        <div style="display:flex; align-items:center; gap:0.5rem; margin-top:0.5rem;">
-                            <label for="cloud-threshold" style="margin:0; font-size:0.9rem;">Seuil nuages (0-1)</label>
-                            <input id="cloud-threshold" type="number" step="0.05" min="0" max="1" value="0.5" style="width:100px; padding:0.35rem; border:1px solid #ddd; border-radius:4px;">
-                            <button class="btn btn-primary" id="btn-apply-cloud" style="padding:0.35rem 0.6rem; font-size:0.85rem;">Appliquer</button>
-                        </div>
-                        <div style="display:flex; align-items:center; gap:0.5rem; margin-top:0.5rem;">
-                            <input type="checkbox" id="filter-cloudy-dates" style="width:18px; height:18px; cursor:pointer;">
-                            <label for="filter-cloudy-dates" style="margin:0; font-size:0.9rem; cursor:pointer;">Masquer les dates nuageuses</label>
-                        </div>
-                    </div>
-                    
-                    <!-- Carrousel de dates d'acquisition -->
-                    <div class="form-group" id="date-carousel-container" style="display: none;">
-                        <label>Date d'acquisition</label>
-                        <div class="date-carousel" id="date-carousel" style="display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem;">
-                            <button class="btn btn-sm" id="date-prev" style="padding: 0.3rem 0.6rem; font-size: 0.875rem;">‹</button>
-                            <div class="date-carousel-content" id="date-carousel-content" style="flex: 1; text-align: center; padding: 0.5rem; background: #f8f9fa; border-radius: 4px; min-height: 2.5rem; display: flex; align-items: center; justify-content: center;">
-                                <span id="date-carousel-text" style="font-weight: 600; color: #2c3e50;">Aucune date disponible</span>
-                            </div>
-                            <button class="btn btn-sm" id="date-next" style="padding: 0.3rem 0.6rem; font-size: 0.875rem;">›</button>
-                        </div>
-                        <div class="date-carousel-info" id="date-carousel-info" style="font-size: 0.75rem; color: #6c757d; margin-top: 0.25rem; text-align: center;"></div>
-                    </div>
-                    
-                    <!-- Encart histogramme -->
-                    <div class="form-group" id="histogram-container" style="display: none; margin-top: 1rem;">
-                        <label>Histogramme des valeurs</label>
-                        <div style="background: white; border: 1px solid #ddd; border-radius: 4px; padding: 0.75rem;">
-                            <canvas id="histogram-canvas" style="width: 100%; height: 150px; max-height: 150px;"></canvas>
-                            <div id="histogram-stats" style="font-size: 0.75rem; color: #6c757d; margin-top: 0.5rem; text-align: center;"></div>
-                        </div>
-                    </div>
-                    
-                    <div class="btn-group">
-                        <button class="btn" id="save-zone-btn" disabled>Enregistrer</button>
-                        <button class="btn btn-success" id="analyze-btn" disabled>Analyser</button>
-                    </div>
-                    <button class="btn btn-danger" id="clear-btn">Effacer</button>
-                </div>
-                
                 <div class="info-panel-right">
                     <div class="zones-list" id="zones-list">
                         <h3>Zones enregistrées</h3>
@@ -767,28 +815,28 @@
                     </div>
 
                     <!-- Tableau de bord prédictions ML -->
-                    <div class="tasks-panel" id="ml-stats-panel" style="margin-top: 0.75rem;">
+                    <div class="tasks-panel" id="ml-stats-panel" style="margin-top: 0.4rem;">
                         <h3>📊 Prédictions ML</h3>
-                        <div style="display:flex; gap:0.4rem; margin-bottom:0.4rem; flex-wrap:wrap;">
+                        <div style="display:flex; gap:0.3rem; margin-bottom:0.3rem; flex-wrap:wrap;">
                             <button class="btn" id="btn-refresh-stats" style="flex:1;">Rafraîchir les stats</button>
                             <button class="btn btn-success" id="btn-predire-batch" style="flex:1;">Lancer un batch</button>
                         </div>
-                        <div id="ml-stats-message" style="font-size:0.8rem; color:#7f8c8d; margin-bottom:0.4rem;"></div>
-                        <div id="ml-stats-content" style="font-size:0.8rem; color:#2c3e50;">
-                            <div id="ml-stats-global" style="margin-bottom:0.5rem;">
+                        <div id="ml-stats-message" style="font-size:0.65rem; color:#7f8c8d; margin-bottom:0.3rem;"></div>
+                        <div id="ml-stats-content" style="font-size:0.65rem; color:#2c3e50;">
+                            <div id="ml-stats-global" style="margin-bottom:0.3rem;">
                                 <strong>Global:</strong> -
                             </div>
-                            <div id="ml-stats-culture" style="margin-bottom:0.5rem; max-height:140px; overflow-y:auto;">
+                            <div id="ml-stats-culture" style="margin-bottom:0.3rem; max-height:100px; overflow-y:auto;">
                                 <strong>Par culture:</strong> -
                             </div>
-                            <div id="ml-stats-annee" style="max-height:140px; overflow-y:auto;">
+                            <div id="ml-stats-annee" style="max-height:100px; overflow-y:auto;">
                                 <strong>Par année:</strong> -
                             </div>
                         </div>
                     </div>
 
                     <!-- Lancement entraînement ML -->
-                    <div class="tasks-panel" id="ml-train-panel" style="margin-top: 0.75rem;">
+                    <div class="tasks-panel" id="ml-train-panel" style="margin-top: 0.4rem;">
                         <h3>🧠 Ré-entraîner le modèle</h3>
                         <div class="form-group">
                             <label>Type de modèle</label>
@@ -799,34 +847,34 @@
                         </div>
                         <div class="form-inline-grid">
                             <div>
-                                <label style="font-size:0.8rem;">Epochs</label>
+                                <label style="font-size:0.7rem;">Epochs</label>
                                 <input id="train-num-epochs" type="number" class="small-input" value="10" min="1">
                             </div>
                             <div>
-                                <label style="font-size:0.8rem;">Batch size</label>
+                                <label style="font-size:0.7rem;">Batch size</label>
                                 <input id="train-batch-size" type="number" class="small-input" value="8" min="1">
                             </div>
                             <div>
-                                <label style="font-size:0.8rem;">Learning rate</label>
+                                <label style="font-size:0.7rem;">Learning rate</label>
                                 <input id="train-learning-rate" type="number" step="0.00001" class="small-input" value="0.00002">
                             </div>
                             <div>
-                                <label style="font-size:0.8rem;">Max timesteps</label>
+                                <label style="font-size:0.7rem;">Max timesteps</label>
                                 <input id="train-max-timesteps" type="number" class="small-input" value="20" min="1">
                             </div>
                             <div>
-                                <label style="font-size:0.8rem;">Min bandes/analyse</label>
+                                <label style="font-size:0.7rem;">Min bandes/analyse</label>
                                 <input id="train-min-bandes" type="number" class="small-input" value="5" min="1">
                             </div>
                             <div>
-                                <label style="font-size:0.8rem;">Output dir</label>
+                                <label style="font-size:0.7rem;">Output dir</label>
                                 <input id="train-output-dir" type="text" class="small-input" value="./models/checkpoints">
                             </div>
                         </div>
-                        <div class="form-group" style="margin-top:0.4rem;">
-                            <label style="font-size:0.8rem;">HuggingFace repo (optionnel)</label>
+                        <div class="form-group" style="margin-top:0.3rem;">
+                            <label style="font-size:0.7rem;">HuggingFace repo (optionnel)</label>
                             <input id="train-hub-repo" type="text" class="small-input" placeholder="ex: user/idcultures-model">
-                            <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.8rem; margin-top:0.3rem;">
+                            <label style="display:flex; align-items:center; gap:0.3rem; font-size:0.7rem; margin-top:0.25rem;">
                                 <input id="train-push-to-hub" type="checkbox"> Push to Hub
                             </label>
                         </div>
@@ -838,6 +886,7 @@
                     </div>
                 </div>
             </div>
+        </div>
         </div>
     </div>
     
@@ -1706,13 +1755,15 @@
                 drawnItems.addLayer(layer);
                 currentZone = layer;
                 document.getElementById('save-zone-btn').disabled = false;
-                document.getElementById('analyze-btn').disabled = false;
+                // Afficher le panneau de création de zone
+                document.getElementById('zone-creation-panel').style.display = 'block';
             });
             
             map.on(L.Draw.Event.DELETED, function() {
                 currentZone = null;
                 document.getElementById('save-zone-btn').disabled = true;
-                document.getElementById('analyze-btn').disabled = true;
+                // Masquer le panneau de création de zone
+                document.getElementById('zone-creation-panel').style.display = 'none';
             });
         }
         
@@ -1752,79 +1803,6 @@
             } catch (error) {
                 console.error('Erreur:', error);
                 alert('Erreur lors de l\'enregistrement');
-            }
-        }
-        
-        // Analyser une zone
-        async function analyzeZone() {
-            if (!currentZone) {
-                alert('Veuillez d\'abord dessiner une zone');
-                return;
-            }
-            
-            const geometry = currentZone.toGeoJSON();
-            
-            // Vérifier si la zone est déjà enregistrée
-            let zoneId = null;
-            for (const zone of zones) {
-                if (JSON.stringify(zone.geometry) === JSON.stringify(geometry.geometry)) {
-                    zoneId = zone.id;
-                    break;
-                }
-            }
-            
-            if (!zoneId) {
-                // Enregistrer d'abord la zone
-                await saveZone();
-                zoneId = zones[zones.length - 1].id;
-            }
-            
-            try {
-                document.getElementById('analyze-btn').disabled = true;
-                document.getElementById('analyze-btn').textContent = 'Analyse en cours...';
-                
-                const response = await fetch(`${API_BASE}/zones/${zoneId}/analyser/`, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({
-                        annees: ANNEES_DEFAUT,
-                        async: true
-                    })
-                });
-                
-                if (response.ok) {
-                    const data = await response.json();
-                    console.log('Données reçues après analyse:', data);
-                    await loadZones();
-                    
-                    // Mode asynchrone : suivre les tâches Celery
-                    if (data.async) {
-                        const tasks = data.tasks || [];
-                        ajouterTaches(tasks, 'Analyse de zone', zoneId, { label: `Analyse zone ${zoneId}` });
-                        const nbTasks = tasks.length || 0;
-                        alert(`Analyses lancées en arrière-plan (${nbTasks} tâche(s)). Suivez le statut dans le panneau "Tâches Celery".`);
-                        return;
-                    }
-
-                    // Mode synchrone (fallback)
-                    if (data.parcelles && data.parcelles.length > 0) {
-                        afficherParcelles(data.parcelles);
-                        alert(`Analyse terminée! ${data.total_analyses || (data.analyses && data.analyses.length) || 0} analyses de parcelles créées pour ${data.total_parcelles || 0} parcelles trouvées.`);
-                    } else {
-                        alert(`Analyse terminée! ${data.total_analyses || (data.analyses && data.analyses.length) || 0} analyses de parcelles créées.`);
-                    }
-                } else {
-                    const error = await response.json();
-                    alert('Erreur lors de l\'analyse: ' + (error.error || 'Erreur inconnue'));
-                }
-            } catch (error) {
-                console.error('Erreur:', error);
-                alert('Erreur lors de l\'analyse');
-            } finally {
-                document.getElementById('analyze-btn').disabled = false;
-                document.getElementById('analyze-btn').textContent = 'Analyser la zone';
             }
         }
         
@@ -3238,6 +3216,9 @@
                         }
                         currentZone = L.geoJSON(zone.geometry).addTo(drawnItems);
                         map.fitBounds(currentZone.getBounds());
+                        // Masquer le panneau de création car c'est une zone existante
+                        document.getElementById('zone-creation-panel').style.display = 'none';
+                        document.getElementById('save-zone-btn').disabled = true;
                     }
                 });
                 
@@ -3328,14 +3309,13 @@
             masquerBandesSurCarte();
             currentZone = null;
             document.getElementById('save-zone-btn').disabled = true;
-            document.getElementById('analyze-btn').disabled = true;
             document.getElementById('zone-name').value = '';
+            // Masquer le panneau de création de zone
+            document.getElementById('zone-creation-panel').style.display = 'none';
         }
         
         // Event listeners
         document.getElementById('save-zone-btn').addEventListener('click', saveZone);
-        document.getElementById('analyze-btn').addEventListener('click', analyzeZone);
-        document.getElementById('clear-btn').addEventListener('click', clearMap);
         document.getElementById('timeline-all-btn').addEventListener('click', afficherToutesAnnees);
         document.getElementById('timeline-clear-btn').addEventListener('click', masquerParcelles);
         const refreshStatsBtn = document.getElementById('btn-refresh-stats');

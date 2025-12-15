@@ -1,15 +1,19 @@
 from django.conf import settings
 from .models import ZoneAnalyse, AnalyseCulture, TelepacParcelle, BandeSentinel
+from .perf import PerfTracker
 from .utils import get_years_window
 import numpy as np
 import requests
 import json
 import time
 import warnings
-from math import isfinite
+from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from math import isfinite, cos, radians
 from datetime import datetime, timedelta, date
 from django.contrib.gis.geos import GEOSGeometry, MultiPolygon, Polygon
 import os
+from threading import Lock
 try:
     from shapely.geometry import shape, mapping
     from shapely.ops import transform
@@ -113,7 +117,6 @@ def _extraire_coordonnees_bbox(bbox, geometry=None):
             except Exception:
                 pass
         
-        # Méthode 4: Conversion directe en liste/tuple
         try:
             coords = list(bbox)
             if len(coords) == 4:
@@ -153,6 +156,28 @@ def _extraire_coordonnees_bbox(bbox, geometry=None):
             except Exception:
                 pass
         return None
+
+
+def _buffer_bbox_coords(coords, buffer_m=0.0):
+    """
+    Élargit un bbox WGS84 de coords [minx, miny, maxx, maxy] avec un buffer en mètres.
+    Conversion approx: 1° lat ~ 111.32 km, 1° lon ~ 111.32 km * cos(lat).
+    """
+    if not coords or len(coords) != 4 or buffer_m <= 0:
+        return coords
+    minx, miny, maxx, maxy = coords
+    lat_ref = (miny + maxy) / 2.0
+    deg_per_m_lat = 1.0 / 111_320.0
+    # éviter cos(90) -> 0
+    deg_per_m_lon = 1.0 / (111_320.0 * max(cos(radians(lat_ref)), 0.1))
+    delta_lat = buffer_m * deg_per_m_lat
+    delta_lon = buffer_m * deg_per_m_lon
+    return [
+        minx - delta_lon,
+        miny - delta_lat,
+        maxx + delta_lon,
+        maxy + delta_lat,
+    ]
 
 
 def _normaliser_format_image(image_data, nombre_bandes_attendu=None):
@@ -201,6 +226,48 @@ def _normaliser_format_image(image_data, nombre_bandes_attendu=None):
         return None
 
 
+# Rate limiter adaptatif global pour Sentinel Hub
+class SentinelHubRateLimiter:
+    """Rate limiter adaptatif qui ajuste automatiquement les délais selon les rate limits rencontrés"""
+    
+    def __init__(self):
+        self.lock = Lock()
+        self.rate_limit_count = 0
+        self.last_rate_limit_time = 0
+        self.base_delay = 1.0  # Délai de base entre requêtes (secondes)
+        self.current_delay = 1.0
+        self.max_delay = 30.0
+        self.decay_rate = 0.95  # Réduction progressive du délai si pas de rate limit
+        
+    def record_rate_limit(self):
+        """Enregistre un rate limit et augmente le délai"""
+        with self.lock:
+            self.rate_limit_count += 1
+            self.last_rate_limit_time = time.time()
+            # Augmenter le délai de manière exponentielle
+            self.current_delay = min(self.current_delay * 2.0, self.max_delay)
+            print(f"📊 Rate limiter: {self.rate_limit_count} rate limit(s) détecté(s), délai ajusté à {self.current_delay:.1f}s")
+    
+    def get_delay(self):
+        """Retourne le délai actuel à utiliser entre requêtes"""
+        with self.lock:
+            # Réduire progressivement le délai si pas de rate limit récent (décroissance exponentielle)
+            time_since_last = time.time() - self.last_rate_limit_time
+            if time_since_last > 60.0:  # Si pas de rate limit depuis 1 minute
+                self.current_delay = max(self.current_delay * self.decay_rate, self.base_delay)
+            return self.current_delay
+    
+    def reset(self):
+        """Réinitialise le rate limiter"""
+        with self.lock:
+            self.rate_limit_count = 0
+            self.current_delay = self.base_delay
+            self.last_rate_limit_time = 0
+
+# Instance globale du rate limiter
+_sentinel_rate_limiter = SentinelHubRateLimiter()
+
+
 # Bandes Sentinel-2 L2A disponibles avec leurs résolutions
 SENTINEL2_BANDS = {
     'B01': {'name': 'Coastal aerosol', 'resolution': 60},
@@ -223,21 +290,25 @@ SENTINEL2_BANDS = {
 }
 
 
-def _executer_avec_retry(func, max_retries=5, initial_delay=0.01, max_delay=60.0, backoff_factor=0.01):
+def _executer_avec_retry(func, max_retries=5, initial_delay=None, max_delay=60.0, backoff_factor=2.0):
     """
     Exécute une fonction avec retry et backoff exponentiel en cas d'erreur de rate limit
     
     Args:
         func: Fonction à exécuter (sans arguments)
         max_retries: Nombre maximum de tentatives (défaut: 5)
-        initial_delay: Délai initial en secondes (défaut: 2.0)
+        initial_delay: Délai initial en secondes (défaut: utilise le rate limiter adaptatif)
         max_delay: Délai maximum en secondes (défaut: 60.0)
         backoff_factor: Facteur de multiplication pour le backoff (défaut: 2.0)
     
     Returns:
         Résultat de la fonction ou None en cas d'échec
     """
-    delay = initial_delay
+    # Utiliser le délai adaptatif du rate limiter si non spécifié
+    if initial_delay is None:
+        delay = _sentinel_rate_limiter.get_delay()
+    else:
+        delay = initial_delay
     
     for attempt in range(max_retries):
         try:
@@ -257,12 +328,16 @@ def _executer_avec_retry(func, max_retries=5, initial_delay=0.01, max_delay=60.0
                         'download rate limit hit' in warning_str):
                         rate_limit_hit = True
                         print(f"⚠ Warning de rate limit détecté: {warning.message}")
+                        _sentinel_rate_limiter.record_rate_limit()
                         break
                 
                 if rate_limit_hit:
                     if attempt < max_retries - 1:
+                        # Utiliser le délai adaptatif mis à jour
+                        delay = _sentinel_rate_limiter.get_delay()
                         print(f"⚠ Rate limit détecté, attente de {delay:.1f}s avant retry {attempt + 1}/{max_retries}")
                         time.sleep(delay)
+                        # Augmenter le délai pour le prochain retry
                         delay = min(delay * backoff_factor, max_delay)
                         continue
                     else:
@@ -276,7 +351,9 @@ def _executer_avec_retry(func, max_retries=5, initial_delay=0.01, max_delay=60.0
             error_str = str(e).lower()
             # Vérifier si c'est une erreur de rate limit
             if 'rate limit' in error_str or '429' in error_str or 'too many requests' in error_str:
+                _sentinel_rate_limiter.record_rate_limit()
                 if attempt < max_retries - 1:
+                    delay = _sentinel_rate_limiter.get_delay()
                     print(f"⚠ Rate limit erreur détectée, attente de {delay:.1f}s avant retry {attempt + 1}/{max_retries}")
                     time.sleep(delay)
                     delay = min(delay * backoff_factor, max_delay)
@@ -298,14 +375,14 @@ class SentinelHubService:
         self.config = _get_sentinel_config()
         self.is_configured = self.config is not None
 
-    def get_bbox_from_geometry(self, geometry):
+    def get_bbox_from_geometry(self, geometry, bbox_override=None):
         """Convertit une geometry Django en BBox Sentinel Hub"""
         if not SENTINELHUB_AVAILABLE:
             return None
-        bbox = geometry.extent  # [minx, miny, maxx, maxy]
-        return BBox(bbox=bbox, crs=CRS.WGS84)
+        coords = bbox_override if bbox_override else geometry.extent  # [minx, miny, maxx, maxy]
+        return BBox(bbox=coords, crs=CRS.WGS84)
     
-    def lister_images_disponibles(self, geometry, start_date, end_date, max_cloud_cover=100):
+    def lister_images_disponibles(self, geometry, start_date, end_date, max_cloud_cover=100, bbox_override=None):
         """
         Liste toutes les images Sentinel-2 L2A disponibles pour une zone et une période
         
@@ -329,12 +406,17 @@ class SentinelHubService:
             return []
         
         try:
-            bbox = self.get_bbox_from_geometry(geometry)
+            bbox = self.get_bbox_from_geometry(geometry, bbox_override=bbox_override)
             if not bbox:
                 return []
             
             # Créer une instance du catalog
             catalog = SentinelHubCatalog(config=self.config)
+            
+            # Délai adaptatif avant la requête catalog pour éviter les rate limits
+            delay = _sentinel_rate_limiter.get_delay()
+            if delay > 0.1:
+                time.sleep(delay)
             
             # Rechercher les images Sentinel-2 L2A
             search_iterator = catalog.search(
@@ -842,7 +924,18 @@ class SentinelHubService:
             traceback.print_exc()
             return None
     
-    def telecharger_toutes_bandes_sentinel(self, geometry, start_date, end_date, resolution=10, save_dir=None, parcelle_geometry=None):
+    def telecharger_toutes_bandes_sentinel(
+        self,
+        geometry,
+        start_date,
+        end_date,
+        resolution=10,
+        save_dir=None,
+        parcelle_geometry=None,
+        skip_existing=True,
+        perf: PerfTracker = None,
+        bbox_override=None,
+    ):
         """
         Télécharge toutes les bandes spectrales disponibles de Sentinel-2 L2A
         Utilise la résolution optimale pour chaque bande :
@@ -862,6 +955,57 @@ class SentinelHubService:
         if not self.is_configured or not SENTINELHUB_AVAILABLE:
             return []
         
+        import os  # local import to ensure availability inside nested helpers
+        perf_ctx = perf.ctx if perf else (lambda _: nullcontext())
+
+        def _expected_paths(bandes_group, current_res):
+            if not save_dir:
+                return []
+            paths = [
+                (band, os.path.join(save_dir, f"bande_{band}_{start_date}_{end_date}.png"))
+                for band in bandes_group
+            ]
+            # CLP/SCL suivent la même fenêtre temporelle
+            paths.append(("CLP", os.path.join(save_dir, f"clp_{start_date}_{end_date}.png")))
+            paths.append(("SCL", os.path.join(save_dir, f"scl_{start_date}_{end_date}.png")))
+            return paths
+
+        def _ready(paths):
+            ready = []
+            for _, path in paths:
+                if os.path.exists(path) and os.path.getsize(path) > 0:
+                    ready.append(path)
+                else:
+                    return None
+            return ready
+
+        def _cached_results(paths, bbox_coords, bbox_size, res):
+            results = []
+            if not bbox_coords or not bbox_size:
+                return results
+            width, height = bbox_size
+            for band, path in paths:
+                if band not in SENTINEL2_BANDS:
+                    continue
+                results.append(
+                    {
+                        'bande': band,
+                        'nom': SENTINEL2_BANDS[band]['name'],
+                        'resolution_native': SENTINEL2_BANDS[band]['resolution'],
+                        'file_path': path,
+                        'bbox': bbox_coords,
+                        'size': (width, height),
+                        'resolution': res,
+                        'cloud_ratio': None,
+                        'cloud_ratio_clp': None,
+                        'cloud_ratio_scl': None,
+                    }
+                )
+                if perf:
+                    perf.add_file(path)
+                    perf.add_event('cache_hits')
+            return results
+
         # Définir les bandes nécessaires pour le modèle ML avec leur résolution optimale
         # Bandes à 10m : B02, B03, B04, B08
         # Bandes à 20m : B05, B06, B07, B08A (alias B8A), B11, B12
@@ -892,12 +1036,13 @@ class SentinelHubService:
             bandes_par_resolution[res].append(band)
         
         try:
-            bbox = self.get_bbox_from_geometry(geometry)
+            bbox = self.get_bbox_from_geometry(geometry, bbox_override=bbox_override)
             if not bbox:
                 print("Erreur: Impossible de créer le bbox depuis la géométrie")
                 return []
             
             resultats_combines = []
+            bbox_coords = _extraire_coordonnees_bbox(bbox, geometry)
             
             # Télécharger chaque groupe de résolution séparément
             for res, bandes_group in bandes_par_resolution.items():
@@ -918,6 +1063,18 @@ class SentinelHubService:
                 
                 width, height = bbox_size
                 print(f"Dimensions: {width}x{height} pixels (résolution {res}m)")
+
+                # Si toutes les bandes sont déjà présentes sur disque, éviter de redemander l'API
+                expected_paths = _expected_paths(bandes_group, res)
+                if skip_existing and expected_paths:
+                    ready = _ready(expected_paths)
+                    if ready:
+                        cached = _cached_results(expected_paths, bbox_coords, bbox_size, res)
+                        if cached:
+                            resultats_combines.extend(cached)
+                            if perf:
+                                perf.add_event('cache_groups')
+                            continue
                 
                 # Ajouter les canaux nuages: CLP (cloud prob) et SCL (scene classification)
                 cloud_channels = ['CLP', 'SCL']
@@ -1016,6 +1173,10 @@ class SentinelHubService:
                 
                 # Obtenir les données de réflectance
                 def _get_data_refl():
+                    # Délai adaptatif avant la requête pour éviter les rate limits
+                    delay = _sentinel_rate_limiter.get_delay()
+                    if delay > 0.1:
+                        time.sleep(delay)
                     try:
                         result = request_refl.get_data()
                         print(f"  ✅ Données réflectance reçues de Sentinel Hub")
@@ -1024,7 +1185,8 @@ class SentinelHubService:
                         print(f"  ❌ Erreur lors de la requête réflectance: {e}")
                         raise
                 
-                data_refl = _executer_avec_retry(_get_data_refl, max_retries=5, initial_delay=3.0, max_delay=120.0)
+                with perf_ctx("request_refl"):
+                    data_refl = _executer_avec_retry(_get_data_refl, max_retries=5, max_delay=120.0)
                 
                 if data_refl is None or not data_refl:
                     print(f"⚠ Impossible d'obtenir les données réflectance pour la période {start_date} à {end_date} (résolution {res}m)")
@@ -1042,6 +1204,10 @@ class SentinelHubService:
                 print(f"  Résolution: {res}m")
                 
                 def _get_data_clouds():
+                    # Délai adaptatif avant la requête pour éviter les rate limits
+                    delay = _sentinel_rate_limiter.get_delay()
+                    if delay > 0.1:
+                        time.sleep(delay)
                     try:
                         result = request_clouds.get_data()
                         print(f"  ✅ Données CLP/SCL reçues de Sentinel Hub")
@@ -1050,7 +1216,8 @@ class SentinelHubService:
                         print(f"  ⚠ Erreur lors de la requête CLP/SCL (continuons sans): {e}")
                         return None  # Ne pas bloquer si CLP/SCL échoue
                 
-                data_clouds = _executer_avec_retry(_get_data_clouds, max_retries=3, initial_delay=2.0, max_delay=60.0)
+                with perf_ctx("request_clouds"):
+                    data_clouds = _executer_avec_retry(_get_data_clouds, max_retries=3, max_delay=60.0)
                 
                 # Normaliser le format des données réflectance vers (bands, height, width)
                 resultat_normalisation = _normaliser_format_image(image_data_refl, len(bandes_group_sh))
@@ -1172,9 +1339,15 @@ class SentinelHubService:
                         # Normaliser les valeurs de réflectance (0-1) vers 0-255
                         # Appliquer un gain pour améliorer la visibilité
                         gain = 3.0
-                        # Remplacer NaN par 0 pour la normalisation
-                        band_data_clean = np.where(np.isnan(band_data), 0, band_data)
-                        normalized = np.clip(band_data_clean * gain * 255, 0, 255).astype(np.uint8)
+                        # Remplacer NaN/inf par 0 pour la normalisation sans recopier inutilement
+                        band_data_clean = np.nan_to_num(
+                            band_data,
+                            nan=0.0,
+                            posinf=0.0,
+                            neginf=0.0,
+                            copy=False,
+                        )
+                        normalized = np.clip(band_data_clean * gain * 255, 0, 255).astype(np.uint8, copy=False)
                         
                         # Statistiques après normalisation
                         valid_norm = normalized[valid_mask] if np.any(valid_mask) else normalized
@@ -1231,6 +1404,9 @@ class SentinelHubService:
                             img.save(band_path, format='PNG')
                             print(f"Bande {band} sauvegardée (sans découpage): {band_path}")
                         
+                        if perf:
+                            perf.add_file(band_path)
+                        
                         resultats_combines.append({
                             'bande': band,
                             'nom': SENTINEL2_BANDS[band]['name'],
@@ -1260,6 +1436,8 @@ class SentinelHubService:
                         if not image_saved:
                             img_clp = Image.fromarray(clp_norm, 'L')
                             img_clp.save(clp_path, format='PNG')
+                        if perf:
+                            perf.add_file(clp_path)
                         resultats_combines.append({
                             'bande': 'CLP',
                             'nom': SENTINEL2_BANDS['CLP']['name'],
@@ -1289,6 +1467,8 @@ class SentinelHubService:
                         if not image_saved:
                             img_scl = Image.fromarray(scl_norm, 'L')
                             img_scl.save(scl_path, format='PNG')
+                        if perf:
+                            perf.add_file(scl_path)
                         resultats_combines.append({
                             'bande': 'SCL',
                             'nom': SENTINEL2_BANDS['SCL']['name'],
@@ -1310,7 +1490,14 @@ class SentinelHubService:
                     minx, miny, maxx, maxy = bbox_coords
                     transform = from_bounds(minx, miny, maxx, maxy, actual_width, actual_height)
                     
-                    # Sauvegarder en TIFF avec géoréférencement (inclut bandes + CLP + SCL)
+                    # Construire la liste des noms de bandes correspondant aux bandes réellement présentes
+                    bandes_names_for_tiff = list(bandes_group_sh)
+                    if clp_data is not None:
+                        bandes_names_for_tiff.append('CLP')
+                    if scl_data is not None:
+                        bandes_names_for_tiff.append('SCL')
+                    
+                    # Sauvegarder en TIFF avec géoréférencement (inclut bandes + CLP + SCL si disponibles)
                     with rasterio.open(
                         tiff_path,
                         'w',
@@ -1323,16 +1510,20 @@ class SentinelHubService:
                         transform=transform,
                         compress='lzw'
                     ) as dst:
-                        for idx, band_name in enumerate(bandes_all):
+                        for idx in range(num_bands):
                             dst.write(image_data[idx, :, :], idx + 1)
-                            if band_name in SENTINEL2_BANDS:
-                                desc = f"{band_name} - {SENTINEL2_BANDS[band_name]['name']}"
-                            elif band_name == 'CLP':
-                                desc = "CLP - Cloud probability"
-                            elif band_name == 'SCL':
-                                desc = "SCL - Scene classification"
+                            if idx < len(bandes_names_for_tiff):
+                                band_name = bandes_names_for_tiff[idx]
+                                if band_name in SENTINEL2_BANDS:
+                                    desc = f"{band_name} - {SENTINEL2_BANDS[band_name]['name']}"
+                                elif band_name == 'CLP':
+                                    desc = "CLP - Cloud probability"
+                                elif band_name == 'SCL':
+                                    desc = "SCL - Scene classification"
+                                else:
+                                    desc = band_name
                             else:
-                                desc = band_name
+                                desc = f"Band {idx + 1}"
                             dst.set_band_description(idx + 1, desc)
                     
                     print(f"Fichier TIFF multi-bandes sauvegardé (résolution {res}m): {tiff_path}")
@@ -1345,7 +1536,7 @@ class SentinelHubService:
                         'size': (actual_width, actual_height),
                         'resolution': res,
                         'num_bands': num_bands,
-                        'bandes': bandes_all
+                        'bandes': bandes_names_for_tiff
                     })
             
             return resultats_combines
@@ -1958,6 +2149,14 @@ class CultureIdentificationService:
             print(f"⚠️ Impossible de télécharger les bandes: aucune géométrie disponible pour l'analyse {analyse.id if analyse else 'None'}")
             return []
         annee = analyse.annee
+        perf = PerfTracker(
+            "telecharger_bandes_analyse",
+            {
+                'analyse_id': getattr(analyse, 'id', None),
+                'parcelle': parcelle.code_parcelle if parcelle else None,
+                'annee': annee,
+            },
+        )
         
         # Définir la période pour l'année, plafonnée à aujourd'hui pour couvrir jusqu'à la date courante
         date_debut_annee = date(annee, 1, 1)
@@ -1967,12 +2166,19 @@ class CultureIdentificationService:
         date_fin_annee = min(date_fin_theorique, _today_date.today())
         
         # Lister toutes les images disponibles pour cette année (pas de filtre nuage en amont)
-        images_disponibles = self.sentinel_service.lister_images_disponibles(
-            geometry,
-            date_debut_annee.strftime('%Y-%m-%d'),
-            date_fin_annee.strftime('%Y-%m-%d'),
-            max_cloud_cover=100  # on récupère tout
-        )
+        # Appliquer un buffer pour couvrir les bordures de toutes les parcelles de la zone
+        buffer_m = getattr(settings, 'SENTINEL_ZONE_BUFFER_METERS', 30)
+        bbox_coords_raw = geometry.extent if geometry else None
+        bbox_coords_buffered = _buffer_bbox_coords(bbox_coords_raw, buffer_m=buffer_m) if bbox_coords_raw else None
+
+        with perf.section("catalog_lookup"):
+            images_disponibles = self.sentinel_service.lister_images_disponibles(
+                geometry,
+                date_debut_annee.strftime('%Y-%m-%d'),
+                date_fin_annee.strftime('%Y-%m-%d'),
+                max_cloud_cover=100,  # on récupère tout
+                bbox_override=bbox_coords_buffered
+            )
         # Ordonner du plus récent au plus ancien (on décidera ensuite de la nébulosité)
         images_disponibles.sort(key=lambda img: img.get('date'), reverse=True)
         
@@ -1980,7 +2186,16 @@ class CultureIdentificationService:
         
         bandes_telechargees = []
         import os
-        from django.conf import settings
+        # Réduire le parallélisme par défaut et ajuster selon les rate limits
+        base_max_workers = getattr(settings, 'SENTINEL_DOWNLOAD_WORKERS', 2)  # Réduit de 4 à 2 par défaut
+        # Réduire encore si on a rencontré des rate limits récemment
+        rate_limit_count = _sentinel_rate_limiter.rate_limit_count
+        if rate_limit_count > 0:
+            # Réduire le parallélisme si on a eu des rate limits
+            max_workers = max(1, base_max_workers - min(rate_limit_count // 2, base_max_workers - 1))
+            print(f"📊 Parallélisme réduit à {max_workers} worker(s) suite à {rate_limit_count} rate limit(s)")
+        else:
+            max_workers = base_max_workers
         
         # Si aucune image trouvée via le catalog, utiliser une méthode alternative
         # en téléchargeant par période courte (hebdomadaire) pour couvrir toute l'année
@@ -1988,99 +2203,118 @@ class CultureIdentificationService:
             print(f"Aucune image trouvée via le catalog, utilisation de la méthode alternative par périodes hebdomadaires")
             # Générer les périodes hebdomadaires et les parcourir du plus récent au plus ancien
             periodes = list(reversed(self._generer_periodes_hebdomadaires(annee)))
-            
-            for idx, (date_debut, date_fin) in enumerate(periodes):
-                date_debut_date = date_debut.date() if isinstance(date_debut, datetime) else date_debut
-                date_fin_date = date_fin.date() if isinstance(date_fin, datetime) else date_fin
-                
-                # Ajouter un délai entre les téléchargements pour éviter les rate limits
-                # (sauf pour le premier)
-                if idx > 0:
-                    delay = 0.1  # Délai de base de 0.1 secondes entre chaque téléchargement
-                    print(f"Attente de {delay}s avant le téléchargement de la période suivante...")
-                    time.sleep(delay)
-                
-                # Télécharger toutes les bandes pour cette période
-                save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"{code_support}_{annee}")
-                os.makedirs(save_dir, exist_ok=True)
-                
-                resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
-                    geometry,
-                    date_debut_date.strftime('%Y-%m-%d'),
-                    date_fin_date.strftime('%Y-%m-%d'),
-                    resolution=resolution,
-                    save_dir=save_dir,
-                    parcelle_geometry=parcelle_geometry_for_clipping
+            save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"{code_support}_{annee}")
+            os.makedirs(save_dir, exist_ok=True)
+
+            def _telecharger_periode(date_debut_date, date_fin_date):
+                return (
+                    date_debut_date,
+                    date_fin_date,
+                    self.sentinel_service.telecharger_toutes_bandes_sentinel(
+                        geometry,
+                        date_debut_date.strftime('%Y-%m-%d'),
+                        date_fin_date.strftime('%Y-%m-%d'),
+                        resolution=resolution,
+                        save_dir=save_dir,
+                        parcelle_geometry=parcelle_geometry_for_clipping,
+                        skip_existing=True,
+                        perf=perf,
+                        bbox_override=bbox_coords_buffered,
+                    ),
                 )
-                
-                # Créer un enregistrement pour chaque bande
-                for resultat_bande in resultats_bandes:
-                    if resultat_bande['bande'] == 'ALL':
-                        continue
-                    
-                    bande = self._creer_bande_sentinel(
-                        analyse, parcelle, resultat_bande, date_debut_date, date_fin_date, resolution,
-                        metadata_extra={
-                            'cloud_ratio': resultat_bande.get('cloud_ratio'),
-                            'cloud_ratio_clp': resultat_bande.get('cloud_ratio_clp'),
-                            'cloud_ratio_scl': resultat_bande.get('cloud_ratio_scl')
-                        },
-                        geometry=geometry
+
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = []
+                # Espacer les soumissions de tâches pour éviter les rate limits
+                delay_between_submissions = _sentinel_rate_limiter.get_delay() / max_workers
+                for idx, (date_debut, date_fin) in enumerate(periodes):
+                    if idx > 0:
+                        time.sleep(delay_between_submissions)
+                    futures.append(
+                        executor.submit(
+                            _telecharger_periode,
+                            date_debut.date() if isinstance(date_debut, datetime) else date_debut,
+                            date_fin.date() if isinstance(date_fin, datetime) else date_fin,
+                        )
                     )
-                    if bande:
-                        bandes_telechargees.append(bande)
+
+                for future in as_completed(futures):
+                    date_debut_date, date_fin_date, resultats_bandes = future.result()
+                    for resultat_bande in resultats_bandes:
+                        if resultat_bande['bande'] == 'ALL':
+                            continue
+                        
+                        bande = self._creer_bande_sentinel(
+                            analyse, parcelle, resultat_bande, date_debut_date, date_fin_date, resolution,
+                            metadata_extra={
+                                'cloud_ratio': resultat_bande.get('cloud_ratio'),
+                                'cloud_ratio_clp': resultat_bande.get('cloud_ratio_clp'),
+                                'cloud_ratio_scl': resultat_bande.get('cloud_ratio_scl')
+                            },
+                            geometry=geometry
+                        )
+                        if bande:
+                            bandes_telechargees.append(bande)
         else:
             # Télécharger pour chaque image disponible
             print(f"Téléchargement des bandes pour {len(images_disponibles)} image(s) disponible(s)")
             
             save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"{code_support}_{annee}")
             os.makedirs(save_dir, exist_ok=True)
-            
-            for idx, image_info in enumerate(images_disponibles):
+
+            def _telecharger_image(image_info):
                 image_date = image_info['date']
-                
-                # Ajouter un délai entre les téléchargements pour éviter les rate limits
-                # (sauf pour le premier)
-                if idx > 0:
-                    delay = 0.1  # Délai de base de 2 secondes entre chaque téléchargement
-                    print(f"Attente de {delay}s avant le téléchargement suivant...")
-                    time.sleep(delay)
-                
-                # Utiliser une fenêtre de ±1 jour autour de la date de l'image pour le téléchargement
                 date_debut_image = image_date - timedelta(days=1)
                 date_fin_image = image_date + timedelta(days=1)
-                
-                # Télécharger toutes les bandes pour cette image
-                resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
+                bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
                     geometry,
                     date_debut_image.strftime('%Y-%m-%d'),
                     date_fin_image.strftime('%Y-%m-%d'),
                     resolution=resolution,
                     save_dir=save_dir,
-                    parcelle_geometry=parcelle_geometry_for_clipping
+                    parcelle_geometry=parcelle_geometry_for_clipping,
+                    skip_existing=True,
+                    perf=perf,
+                    bbox_override=bbox_coords_buffered,
                 )
-                
-                # Créer un enregistrement pour chaque bande avec la date exacte de l'image
-                for resultat_bande in resultats_bandes:
-                    if resultat_bande['bande'] == 'ALL':
-                        continue
-                    
-                    bande = self._creer_bande_sentinel(
-                        analyse, parcelle, resultat_bande, image_date, image_date, resolution,
-                        metadata_extra={
-                            'cloud_cover': image_info.get('cloud_cover'),
-                            'tile_id': image_info.get('tile_id'),
-                            'item_id': image_info.get('item_id'),
-                            'cloud_ratio': resultat_bande.get('cloud_ratio'),
-                            'cloud_ratio_clp': resultat_bande.get('cloud_ratio_clp'),
-                            'cloud_ratio_scl': resultat_bande.get('cloud_ratio_scl')
-                        },
-                        geometry=geometry
-                    )
-                    if bande:
-                        bandes_telechargees.append(bande)
+                return image_info, bandes
+
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = []
+                # Espacer les soumissions de tâches pour éviter les rate limits
+                delay_between_submissions = _sentinel_rate_limiter.get_delay() / max_workers
+                for idx, image_info in enumerate(images_disponibles):
+                    if idx > 0:
+                        time.sleep(delay_between_submissions)
+                    futures.append(executor.submit(_telecharger_image, image_info))
+
+                for future in as_completed(futures):
+                    image_info, resultats_bandes = future.result()
+                    image_date = image_info['date']
+
+                    # Créer un enregistrement pour chaque bande avec la date exacte de l'image
+                    for resultat_bande in resultats_bandes:
+                        if resultat_bande['bande'] == 'ALL':
+                            continue
+                        
+                        bande = self._creer_bande_sentinel(
+                            analyse, parcelle, resultat_bande, image_date, image_date, resolution,
+                            metadata_extra={
+                                'cloud_cover': image_info.get('cloud_cover'),
+                                'tile_id': image_info.get('tile_id'),
+                                'item_id': image_info.get('item_id'),
+                                'cloud_ratio': resultat_bande.get('cloud_ratio'),
+                                'cloud_ratio_clp': resultat_bande.get('cloud_ratio_clp'),
+                                'cloud_ratio_scl': resultat_bande.get('cloud_ratio_scl')
+                            },
+                            geometry=geometry
+                        )
+                        if bande:
+                            bandes_telechargees.append(bande)
         
         print(f"Total: {len(bandes_telechargees)} bande(s) téléchargée(s) et référencée(s) dans la DB")
+        if perf:
+            perf.log("[PERF]")
         return bandes_telechargees
     
     def _creer_bande_sentinel(self, analyse, parcelle, resultat_bande, date_debut, date_fin, resolution, metadata_extra=None, geometry=None):
@@ -2124,9 +2358,19 @@ class CultureIdentificationService:
             from django.core.files import File
             file_path = resultat_bande['file_path']
             nom_fichier = os.path.basename(file_path)
-            
-            with open(file_path, 'rb') as f:
-                bande.fichier.save(nom_fichier, File(f), save=False)
+            relative_path = None
+            try:
+                if settings.MEDIA_ROOT and os.path.commonpath([settings.MEDIA_ROOT, file_path]) == settings.MEDIA_ROOT:
+                    relative_path = os.path.relpath(file_path, settings.MEDIA_ROOT)
+            except Exception:
+                relative_path = None
+
+            if relative_path:
+                # Éviter de recopier le fichier déjà écrit sur disque
+                bande.fichier.name = relative_path
+            else:
+                with open(file_path, 'rb') as f:
+                    bande.fichier.save(nom_fichier, File(f), save=False)
             
             # Sauvegarder les métadonnées
             bbox_data = resultat_bande.get('bbox')
