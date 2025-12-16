@@ -12,10 +12,11 @@ from .serializers import (
     AnalyseCultureSerializer,
     BandeSentinelSerializer
 )
-from .services import SentinelHubService, CultureIdentificationService, TelepacService
+from .services import SentinelHubService, CultureIdentificationService, TelepacService, TileDownloadService
 from .tasks import (
     analyser_zone_task,
     analyser_parcelle_task,
+    analyser_parcelles_depuis_tuiles_task,
     telecharger_bandes_analyse_task,
     telecharger_bandes_parcelle_5_ans_task,
     synchroniser_parcelles_rpg_task,
@@ -24,7 +25,13 @@ from .tasks import (
     train_model_task
 )
 from celery.result import AsyncResult
-from .utils import get_reference_year, get_years_window
+from .utils import (
+    get_reference_year, 
+    get_years_window, 
+    nettoyer_dossiers_vides,
+    collecter_dossiers_bandes_parcelle,
+    collecter_dossiers_bandes_analyses
+)
 
 
 class TelepacParcelleViewSet(viewsets.ReadOnlyModelViewSet):
@@ -139,16 +146,30 @@ class ZoneAnalyseViewSet(viewsets.ModelViewSet):
         return Response(read_serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def destroy(self, request, *args, **kwargs):
-        """Supprime une zone et toutes les données associées (analyses, bandes, RPG)."""
+        """Supprime une zone et toutes les données associées (analyses, bandes, fichiers, dossiers)."""
+        import os
+        from django.conf import settings
+        
         zone = self.get_object()
 
-        analyses_qs = AnalyseCulture.objects.filter(zone=zone)
+        # Collecter les informations avant suppression pour le nettoyage des fichiers
+        analyses_qs = AnalyseCulture.objects.filter(zone=zone).select_related('parcelle').prefetch_related('bandes')
         parcelle_ids = list(
             analyses_qs.exclude(parcelle_id__isnull=True).values_list('parcelle_id', flat=True)
         )
         analyses_supprimees = analyses_qs.count()
+        
+        # Collecter les dossiers de bandes à nettoyer
+        dossiers_bandes_a_verifier = collecter_dossiers_bandes_analyses(analyses_qs)
+        
+        # Collecter les dossiers de bandes basés sur les codes de parcelles
+        parcelles = TelepacParcelle.objects.filter(id__in=parcelle_ids) if parcelle_ids else []
+        for parcelle in parcelles:
+            dossiers_bandes_a_verifier.update(
+                collecter_dossiers_bandes_parcelle(parcelle.code_parcelle)
+            )
 
-        # Supprimer les analyses (bandes supprimées en cascade)
+        # Supprimer les analyses (les fichiers de bandes seront supprimés via le signal post_delete)
         analyses_qs.delete()
 
         # Supprimer les parcelles RPG utilisées par cette zone
@@ -157,6 +178,11 @@ class ZoneAnalyseViewSet(viewsets.ModelViewSet):
             parcelles_qs = TelepacParcelle.objects.filter(id__in=parcelle_ids)
             parcelles_supprimees = parcelles_qs.count()
             parcelles_qs.delete()
+
+        # Nettoyer les dossiers vides de bandes
+        bandes_base_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel')
+        if os.path.exists(bandes_base_dir):
+            nettoyer_dossiers_vides(bandes_base_dir, list(dossiers_bandes_a_verifier))
 
         # Supprimer la zone
         zone.delete()
@@ -170,6 +196,152 @@ class ZoneAnalyseViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    @action(detail=True, methods=['post'])
+    def reprendre_analyse(self, request, pk=None):
+        """Reprend l'analyse là où elle s'est arrêtée (uniquement les parcelles non analysées)"""
+        zone = self.get_object()
+        annee = request.data.get('annee')
+        if not annee:
+            return Response(
+                {'error': 'Le paramètre annee est requis'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        try:
+            annee_int = int(annee)
+        except ValueError:
+            return Response(
+                {'error': 'Le paramètre annee doit être un entier'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Trouver toutes les parcelles de la zone pour cette année
+        telepac_service = TelepacService()
+        parcelles_data = telepac_service.chercher_parcelles(zone, annee_int, utiliser_api=True)
+        
+        if not parcelles_data:
+            return Response({
+                'zone_id': zone.id,
+                'annee': annee_int,
+                'message': 'Aucune parcelle trouvée dans la zone',
+                'parcelles_manquantes': 0,
+                'status': 'no_parcelles'
+            }, status=status.HTTP_200_OK)
+        
+        # Enregistrer les parcelles si nécessaire
+        resultat_enregistrement = telepac_service.enregistrer_parcelles_zone(
+            zone, 
+            annees=[annee_int], 
+            forcer_mise_a_jour=False
+        )
+        
+        # Récupérer toutes les parcelles enregistrées
+        parcelles_enregistrees = resultat_enregistrement.get('enregistrees', [])
+        parcelles_mises_a_jour = resultat_enregistrement.get('mises_a_jour', [])
+        toutes_parcelles = parcelles_enregistrees + parcelles_mises_a_jour
+        
+        # Trouver les parcelles qui n'ont pas d'analyse pour cette année
+        parcelles_ids = [p.id for p in toutes_parcelles]
+        analyses_existantes = AnalyseCulture.objects.filter(
+            parcelle_id__in=parcelles_ids,
+            annee=annee_int
+        ).values_list('parcelle_id', flat=True)
+        
+        parcelles_manquantes_ids = [pid for pid in parcelles_ids if pid not in analyses_existantes]
+        
+        if not parcelles_manquantes_ids:
+            return Response({
+                'zone_id': zone.id,
+                'annee': annee_int,
+                'message': 'Toutes les parcelles ont déjà une analyse',
+                'parcelles_manquantes': 0,
+                'status': 'all_completed'
+            }, status=status.HTTP_200_OK)
+        
+        # Télécharger / enregistrer les parcelles RPG avant de vérifier les tuiles
+        telepac_service = TelepacService()
+        telepac_service.enregistrer_parcelles_zone(zone, [annee_int], forcer_mise_a_jour=False)
+        parcelles_qs = TelepacParcelle.objects.filter(id__in=parcelles_ids)
+        
+        # Vérifier si les tuiles sont téléchargées (Phase 1)
+        tile_service = TileDownloadService()
+        tiles = tile_service.decouper_region_en_tuiles(zone.geometry, annee_int, parcelles=parcelles_qs)
+        
+        if not tiles:
+            return Response({
+                'zone_id': zone.id,
+                'annee': annee_int,
+                'error': 'Aucune tuile Sentinel trouvée. Veuillez d\'abord lancer une analyse complète.',
+                'parcelles_manquantes': len(parcelles_manquantes_ids),
+                'status': 'no_tiles'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Construire les données des tuiles depuis les fichiers existants
+        from django.conf import settings
+        import glob
+        import os
+        tuiles_data = []
+        for tile_data in tiles:
+            tile_id = tile_data['tile_id']
+            tuile_pattern = os.path.join(
+                settings.MEDIA_ROOT, 'tiles_sentinel', tile_id, str(annee_int), '10m', '*.tif'
+            )
+            tuile_files = glob.glob(tuile_pattern)
+            if tuile_files:
+                # Grouper les parcelles par tuile
+                parcelles_par_tuile = tile_service.grouper_parcelles_par_tuile(
+                    TelepacParcelle.objects.filter(id__in=parcelles_manquantes_ids),
+                    annee_int
+                )
+                if tile_id in parcelles_par_tuile:
+                    for tuile_file in tuile_files:
+                        # Extraire la date du nom de fichier si possible
+                        date_match = None
+                        import re
+                        date_pattern = r'(\d{4}-\d{2}-\d{2})'
+                        match = re.search(date_pattern, os.path.basename(tuile_file))
+                        if match:
+                            from datetime import datetime
+                            try:
+                                date_match = datetime.strptime(match.group(1), '%Y-%m-%d').date()
+                            except:
+                                pass
+                        
+                        tuiles_data.append({
+                            'tile_id': tile_id,
+                            'tuile_path': tuile_file,
+                            'date': date_match,
+                            'parcelles_ids': [p.id for p in parcelles_par_tuile[tile_id]]
+                        })
+        
+        if not tuiles_data:
+            return Response({
+                'zone_id': zone.id,
+                'annee': annee_int,
+                'error': 'Aucune tuile téléchargée trouvée. Veuillez d\'abord lancer une analyse complète.',
+                'parcelles_manquantes': len(parcelles_manquantes_ids),
+                'status': 'no_tiles_files'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Lancer uniquement la Phase 2 pour les parcelles manquantes
+        task = analyser_parcelles_depuis_tuiles_task.delay(
+            parcelles_manquantes_ids,
+            zone.id,
+            annee_int,
+            resolution=10,
+            tuiles_data=tuiles_data
+        )
+        
+        return Response({
+            'zone_id': zone.id,
+            'annee': annee_int,
+            'task_id': task.id,
+            'parcelles_manquantes': len(parcelles_manquantes_ids),
+            'parcelles_total': len(parcelles_ids),
+            'message': f'Reprise de l\'analyse pour {len(parcelles_manquantes_ids)} parcelle(s) manquante(s)',
+            'async': True
+        }, status=status.HTTP_202_ACCEPTED)
+    
     @action(detail=True, methods=['post'])
     def analyser(self, request, pk=None):
         """Lance l'analyse de culture pour toutes les parcelles trouvées dans la zone (via Celery)"""
@@ -185,8 +357,15 @@ class ZoneAnalyseViewSet(viewsets.ModelViewSet):
             if async_mode:
                 # Lancer les tâches Celery pour chaque année
                 task_ids = []
+                utiliser_tuiles = request.data.get('utiliser_tuiles', True)  # Par défaut, utiliser le pipeline optimisé
                 for annee in annees:
-                    task = analyser_zone_task.delay(zone.id, annee, force=force, utiliser_api=utiliser_api)
+                    task = analyser_zone_task.delay(
+                        zone.id, 
+                        annee, 
+                        force=force, 
+                        utiliser_api=utiliser_api,
+                        utiliser_tuiles=utiliser_tuiles
+                    )
                     task_ids.append({
                         'annee': annee,
                         'task_id': task.id,
@@ -341,6 +520,198 @@ class ZoneAnalyseViewSet(viewsets.ModelViewSet):
                 'async': False
             }, status=status.HTTP_200_OK)
     
+    @action(detail=True, methods=['get'])
+    def tuiles_completes(self, request, pk=None):
+        """Récupère les tuiles complètes téléchargées pour une zone"""
+        import os
+        import glob
+        import rasterio
+        from django.conf import settings
+        
+        zone = self.get_object()
+        annee = request.query_params.get('annee')
+        resolution = int(request.query_params.get('resolution', 10))
+        
+        if not annee:
+            return Response(
+                {'error': 'Le paramètre annee est requis'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        tile_service = TileDownloadService()
+        telepac_service = TelepacService()
+        # S'assurer que les parcelles RPG sont enregistrées (obligatoire pour le bbox)
+        telepac_service.enregistrer_parcelles_zone(zone, [int(annee)], forcer_mise_a_jour=False)
+        parcelles_qs = TelepacParcelle.objects.filter(geometry__intersects=zone.geometry, annee=int(annee))
+        
+        # Obtenir le bbox de la zone pour diagnostic
+        zone_bbox = list(zone.geometry.extent) if zone.geometry else None  # [minx, miny, maxx, maxy]
+        
+        # Découper la région en tuiles MGRS (bbox union zone+parcelles obligatoire)
+        tiles = tile_service.decouper_region_en_tuiles(zone.geometry, int(annee), parcelles=parcelles_qs)
+        
+        print(f"🔍 DIAGNOSTIC tuiles_completes - Zone {zone.id}, Année {annee}")
+        print(f"   Zone bbox: {zone_bbox}")
+        print(f"   Tuiles nécessaires (découpage): {len(tiles)}")
+        print(f"   Tile IDs nécessaires: {[t.get('tile_id') for t in tiles]}")
+        
+        tuiles_info = []
+        tuiles_manquantes = []
+        
+        for tile_data in tiles:
+            tile_id = tile_data.get('tile_id')
+            bbox_attendu = tile_data.get('bbox')
+            
+            if not tile_id:
+                continue
+            
+            # Chercher le fichier TIFF de la tuile complète
+            save_dir = os.path.join(settings.MEDIA_ROOT, 'tiles_sentinel', tile_id, str(annee), f'{resolution}m')
+            tiff_pattern = os.path.join(save_dir, f"toutes_bandes_{resolution}m_*.tif")
+            existing_tiffs = glob.glob(tiff_pattern)
+            
+            if existing_tiffs:
+                # Prendre le fichier le plus récent
+                existing_tiffs.sort(key=os.path.getmtime, reverse=True)
+                tuile_path = existing_tiffs[0]
+                
+                # Lire les métadonnées de la tuile pour obtenir le bbox exact
+                try:
+                    with rasterio.open(tuile_path) as src:
+                        bounds = src.bounds  # (minx, miny, maxx, maxy)
+                        # Construire l'URL relative pour servir l'image
+                        relative_path = os.path.relpath(tuile_path, settings.MEDIA_ROOT)
+                        tuile_url = request.build_absolute_uri(f'/media/{relative_path}')
+                        
+                        bbox_tuile = list(bounds)
+                        bbox_zone = zone_bbox
+                        # Calculer la couverture
+                        if bbox_zone and bbox_tuile:
+                            coverage_x = min(bbox_tuile[2], bbox_zone[2]) - max(bbox_tuile[0], bbox_zone[0])
+                            coverage_y = min(bbox_tuile[3], bbox_zone[3]) - max(bbox_tuile[1], bbox_zone[1])
+                            zone_width = bbox_zone[2] - bbox_zone[0]
+                            zone_height = bbox_zone[3] - bbox_zone[1]
+                            coverage_pct_x = (coverage_x / zone_width * 100) if zone_width > 0 else 0
+                            coverage_pct_y = (coverage_y / zone_height * 100) if zone_height > 0 else 0
+                            print(f"   ✅ Tuile {tile_id}: trouvée")
+                            print(f"      bbox tuile={bbox_tuile}, bbox zone={bbox_zone}")
+                            print(f"      Couverture: {coverage_pct_x:.1f}% (x) x {coverage_pct_y:.1f}% (y)")
+                        else:
+                            print(f"   ✅ Tuile {tile_id}: trouvée, bbox={bbox_tuile}, bbox_attendu={bbox_attendu}")
+                        
+                        tuiles_info.append({
+                            'tile_id': tile_id,
+                            'bbox': list(bounds),  # [minx, miny, maxx, maxy]
+                            'tuile_url': tuile_url,
+                            'resolution': resolution,
+                            'annee': int(annee)
+                        })
+                except Exception as e:
+                    print(f"   ⚠ Erreur lors de la lecture de la tuile {tile_id}: {e}")
+                    tuiles_manquantes.append(tile_id)
+                    continue
+            else:
+                print(f"   ❌ Tuile {tile_id}: NON TROUVÉE (cherchée dans {save_dir})")
+                tuiles_manquantes.append(tile_id)
+        
+        print(f"   Tuiles trouvées: {len(tuiles_info)}/{len(tiles)}")
+        if tuiles_manquantes:
+            print(f"   Tuiles manquantes: {tuiles_manquantes}")
+        
+        return Response({
+            'zone_id': zone.id,
+            'annee': int(annee),
+            'zone_bbox': zone_bbox,
+            'tuiles': tuiles_info,
+            'total': len(tuiles_info),
+            'total_necessaires': len(tiles),
+            'tuiles_manquantes': tuiles_manquantes
+        }, status=status.HTTP_200_OK)
+    
+    @action(detail=True, methods=['get'])
+    def tuile_complete_bande(self, request, pk=None):
+        """Extrait et sert une bande spécifique d'une tuile complète"""
+        import os
+        import glob
+        import rasterio
+        import numpy as np
+        from PIL import Image
+        from django.conf import settings
+        from django.http import HttpResponse
+        
+        zone = self.get_object()
+        annee = request.query_params.get('annee')
+        tile_id = request.query_params.get('tile_id')
+        bande = request.query_params.get('bande', 'B04')  # Par défaut B04
+        resolution = int(request.query_params.get('resolution', 10))
+        
+        if not annee or not tile_id:
+            return Response(
+                {'error': 'Les paramètres annee et tile_id sont requis'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Chercher le fichier TIFF de la tuile complète
+        save_dir = os.path.join(settings.MEDIA_ROOT, 'tiles_sentinel', tile_id, str(annee), f'{resolution}m')
+        tiff_pattern = os.path.join(save_dir, f"toutes_bandes_{resolution}m_*.tif")
+        existing_tiffs = glob.glob(tiff_pattern)
+        
+        if not existing_tiffs:
+            return Response(
+                {'error': f'Tuile {tile_id} non trouvée pour l\'année {annee}'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Prendre le fichier le plus récent
+        existing_tiffs.sort(key=os.path.getmtime, reverse=True)
+        tuile_path = existing_tiffs[0]
+        
+        try:
+            with rasterio.open(tuile_path) as src:
+                # Trouver l'index de la bande
+                band_idx = None
+                for i in range(1, src.count + 1):
+                    desc = src.descriptions[i - 1] if src.descriptions else None
+                    if desc:
+                        band_name = desc.split(' - ')[0] if ' - ' in desc else f"BAND{i}"
+                        if band_name == bande:
+                            band_idx = i - 1
+                            break
+                
+                if band_idx is None:
+                    return Response(
+                        {'error': f'Bande {bande} non trouvée dans la tuile'},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
+                
+                # Lire la bande (rasterio.read retourne un array 3D [band, height, width])
+                band_data = src.read(band_idx + 1)  # rasterio utilise 1-indexed
+                
+                # Extraire la première (et seule) bande si nécessaire
+                if len(band_data.shape) == 3:
+                    band_data = band_data[0]
+                
+                # Normaliser les données avec normalisation adaptative
+                from .services import _normaliser_bande_adaptative
+                if band_data.dtype == np.float32 or band_data.dtype == np.float64:
+                    normalized = _normaliser_bande_adaptative(band_data, gain_default=3.0, target_max=240)
+                else:
+                    normalized = band_data.astype(np.uint8)
+                
+                # Convertir en image PIL
+                img = Image.fromarray(normalized, 'L')
+                
+                # Sauvegarder temporairement ou servir directement
+                response = HttpResponse(content_type='image/png')
+                img.save(response, format='PNG')
+                return response
+                
+        except Exception as e:
+            return Response(
+                {'error': f'Erreur lors de l\'extraction de la bande: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
 
 
 class AnalyseCultureViewSet(viewsets.ReadOnlyModelViewSet):
@@ -393,7 +764,9 @@ class AnalyseCultureViewSet(viewsets.ReadOnlyModelViewSet):
         
         try:
             service = CultureIdentificationService()
-            analyse = service.predire_culture_ml(analyse, force=force)
+            # Toujours forcer la prédiction ML lors d'un appel explicite à predire_ml
+            # pour s'assurer qu'on obtient toujours le résultat du modèle, pas celui du RPG
+            analyse = service.predire_culture_ml(analyse, force=True)
             
             # Vérifier que les probabilités sont bien dans donnees_sentinel
             import sys
@@ -591,6 +964,347 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
             queryset = queryset.filter(nom_bande=nom_bande)
         
         return queryset
+    
+    @action(detail=True, methods=['get'])
+    def depuis_tiff(self, request, pk=None):
+        """
+        Sert une bande depuis un TIFF avec découpage à la volée pour la parcelle
+        Utilise le TIFF de la tuile complète au lieu du PNG pré-découpé
+        """
+        import os
+        import glob
+        import rasterio
+        from rasterio.mask import mask
+        import numpy as np
+        from PIL import Image
+        from django.conf import settings
+        from django.http import HttpResponse
+        from django.contrib.gis.geos import GEOSGeometry
+        import json
+        
+        bande = self.get_object()
+        
+        # Vérifier si on a les métadonnées nécessaires (tile_id, date)
+        metadata = bande.metadata or {}
+        tile_id = metadata.get('tile_id')
+        date_reelle = bande.date_debut  # Utiliser date_debut comme date de référence
+        
+        if not tile_id:
+            return Response(
+                {'error': 'Métadonnées tile_id manquantes. Utilisez le fichier PNG existant.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Chercher le fichier TIFF de la tuile complète
+        annee = bande.analyse.annee
+        resolution = bande.resolution
+        save_dir = os.path.join(settings.MEDIA_ROOT, 'tiles_sentinel', tile_id, str(annee), f'{resolution}m')
+        tiff_pattern = os.path.join(save_dir, f"toutes_bandes_{resolution}m_*.tif")
+        existing_tiffs = glob.glob(tiff_pattern)
+        
+        if not existing_tiffs:
+            return Response(
+                {'error': f'Tuile TIFF {tile_id} non trouvée pour l\'année {annee}'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Trouver le TIFF correspondant à la date (ou le plus proche)
+        date_str = date_reelle.strftime('%Y-%m-%d')
+        matching_tiff = None
+        for tiff_path in existing_tiffs:
+            if date_str in os.path.basename(tiff_path):
+                matching_tiff = tiff_path
+                break
+        
+        if not matching_tiff:
+            # Prendre le plus récent si aucune correspondance exacte
+            existing_tiffs.sort(key=os.path.getmtime, reverse=True)
+            matching_tiff = existing_tiffs[0]
+        
+        try:
+            with rasterio.open(matching_tiff) as src:
+                # Trouver l'index de la bande
+                band_idx = None
+                for i in range(1, src.count + 1):
+                    desc = src.descriptions[i - 1] if src.descriptions else None
+                    if desc:
+                        band_name = desc.split(' - ')[0] if ' - ' in desc else f"BAND{i}"
+                        if band_name == bande.nom_bande:
+                            band_idx = i - 1
+                            break
+                
+                if band_idx is None:
+                    return Response(
+                        {'error': f'Bande {bande.nom_bande} non trouvée dans la tuile'},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
+                
+                # Obtenir la géométrie de la parcelle
+                parcelle = bande.analyse.parcelle
+                if not parcelle or not parcelle.geometry:
+                    # Si pas de parcelle, servir la bande complète
+                    band_data = src.read(band_idx + 1)
+                    if len(band_data.shape) == 3:
+                        band_data = band_data[0]
+                else:
+                    # Découper selon la géométrie de la parcelle
+                    parcelle_geom = parcelle.geometry
+                    if isinstance(parcelle_geom, GEOSGeometry):
+                        target_srid = src.crs.to_epsg() if src.crs and hasattr(src.crs, 'to_epsg') else 4326
+                        try:
+                            target_srid = int(target_srid)
+                        except:
+                            target_srid = 4326
+                        
+                        if parcelle_geom.srid != target_srid:
+                            parcelle_geom = parcelle_geom.transform(target_srid, clone=True)
+                        
+                        geojson_geom = json.loads(parcelle_geom.geojson)
+                    else:
+                        geojson_geom = parcelle_geom
+                    
+                    # Découper avec rasterio.mask
+                    out_image, out_transform = mask(src, [geojson_geom], crop=True, all_touched=False)
+                    band_data = out_image[band_idx, :, :]
+                
+                # Normaliser avec normalisation adaptative
+                from .services import _normaliser_bande_adaptative
+                if band_data.dtype == np.float32 or band_data.dtype == np.float64:
+                    normalized = _normaliser_bande_adaptative(band_data, gain_default=3.0, target_max=240)
+                else:
+                    normalized = band_data.astype(np.uint8)
+                
+                # Convertir en image PIL
+                img = Image.fromarray(normalized, 'L')
+                
+                # Servir directement
+                response = HttpResponse(content_type='image/png')
+                img.save(response, format='PNG')
+                return response
+                
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {'error': f'Erreur lors de la lecture du TIFF: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    @action(detail=True, methods=['get'], url_path='tuiles/(?P<z>[0-9]+)/(?P<x>[0-9]+)/(?P<y>[0-9]+)')
+    def tuiles_parcelle(self, request, pk=None, z=None, x=None, y=None):
+        """
+        Génère des tuiles depuis le TIFF découpé par parcelle pour l'affichage Leaflet
+        Format: /api/bandes/{id}/tuiles/{z}/{x}/{y}.png
+        """
+        import os
+        import glob
+        import rasterio
+        from rasterio.mask import mask
+        from rasterio.warp import transform_bounds
+        from rasterio.windows import from_bounds
+        import numpy as np
+        from PIL import Image
+        from django.conf import settings
+        from django.http import HttpResponse
+        from django.contrib.gis.geos import GEOSGeometry
+        import json
+        import math
+        
+        bande = self.get_object()
+        
+        # Vérifier si on a les métadonnées nécessaires (tile_id, date)
+        metadata = bande.metadata or {}
+        tile_id = metadata.get('tile_id')
+        date_reelle = bande.date_debut
+        
+        if not tile_id:
+            return Response(
+                {'error': 'Métadonnées tile_id manquantes.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Convertir z, x, y en entiers
+        try:
+            z = int(z)
+            x = int(x)
+            y = int(y)
+        except (ValueError, TypeError):
+            return Response(
+                {'error': 'Paramètres z, x, y invalides'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Chercher le fichier TIFF de la tuile complète
+        annee = bande.analyse.annee
+        resolution = bande.resolution
+        save_dir = os.path.join(settings.MEDIA_ROOT, 'tiles_sentinel', tile_id, str(annee), f'{resolution}m')
+        tiff_pattern = os.path.join(save_dir, f"toutes_bandes_{resolution}m_*.tif")
+        existing_tiffs = glob.glob(tiff_pattern)
+        
+        if not existing_tiffs:
+            return Response(
+                {'error': f'Tuile TIFF {tile_id} non trouvée pour l\'année {annee}'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Trouver le TIFF correspondant à la date (ou le plus proche)
+        date_str = date_reelle.strftime('%Y-%m-%d')
+        matching_tiff = None
+        for tiff_path in existing_tiffs:
+            if date_str in os.path.basename(tiff_path):
+                matching_tiff = tiff_path
+                break
+        
+        if not matching_tiff:
+            existing_tiffs.sort(key=os.path.getmtime, reverse=True)
+            matching_tiff = existing_tiffs[0]
+        
+        try:
+            with rasterio.open(matching_tiff) as src:
+                # Trouver l'index de la bande
+                band_idx = None
+                for i in range(1, src.count + 1):
+                    desc = src.descriptions[i - 1] if src.descriptions else None
+                    if desc:
+                        band_name = desc.split(' - ')[0] if ' - ' in desc else f"BAND{i}"
+                        if band_name == bande.nom_bande:
+                            band_idx = i - 1
+                            break
+                
+                if band_idx is None:
+                    return Response(
+                        {'error': f'Bande {bande.nom_bande} non trouvée dans la tuile'},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
+                
+                # Obtenir la géométrie de la parcelle
+                parcelle = bande.analyse.parcelle
+                if not parcelle or not parcelle.geometry:
+                    return Response(
+                        {'error': 'Parcelle non trouvée'},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
+                
+                # Découper selon la géométrie de la parcelle
+                parcelle_geom = parcelle.geometry
+                if isinstance(parcelle_geom, GEOSGeometry):
+                    target_srid = src.crs.to_epsg() if src.crs and hasattr(src.crs, 'to_epsg') else 4326
+                    try:
+                        target_srid = int(target_srid)
+                    except:
+                        target_srid = 4326
+                    
+                    if parcelle_geom.srid != target_srid:
+                        parcelle_geom = parcelle_geom.transform(target_srid, clone=True)
+                    
+                    geojson_geom = json.loads(parcelle_geom.geojson)
+                else:
+                    geojson_geom = parcelle_geom
+                
+                # Découper avec rasterio.mask
+                out_image, out_transform = mask(src, [geojson_geom], crop=True, all_touched=False)
+                band_data = out_image[band_idx, :, :]
+                
+                # Calculer les bounds de la tuile Leaflet en WGS84
+                # Convertir les coordonnées de tuile (z, x, y) en bbox WGS84
+                n = 2.0 ** z
+                lon_min = x / n * 360.0 - 180.0
+                lon_max = (x + 1) / n * 360.0 - 180.0
+                lat_rad_min = math.atan(math.sinh(math.pi * (1 - 2 * (y + 1) / n)))
+                lat_rad_max = math.atan(math.sinh(math.pi * (1 - 2 * y / n)))
+                lat_min = math.degrees(lat_rad_min)
+                lat_max = math.degrees(lat_rad_max)
+                
+                # Transformer le bbox de la tuile vers le CRS du raster
+                tile_bbox_wgs84 = [lon_min, lat_min, lon_max, lat_max]
+                
+                # Obtenir les bounds du raster découpé depuis le transform
+                # Le transform affine est: [a, b, c, d, e, f] où:
+                # x = a * col + b * row + c
+                # y = d * col + e * row + f
+                height, width = out_image.shape[1], out_image.shape[2]
+                corners = [
+                    rasterio.transform.xy(out_transform, 0, 0),  # top-left
+                    rasterio.transform.xy(out_transform, 0, width),  # top-right
+                    rasterio.transform.xy(out_transform, height, width),  # bottom-right
+                    rasterio.transform.xy(out_transform, height, 0),  # bottom-left
+                ]
+                lons = [c[0] for c in corners]
+                lats = [c[1] for c in corners]
+                raster_bounds = [min(lons), min(lats), max(lons), max(lats)]
+                
+                # Vérifier si la tuile intersecte avec le raster (en WGS84)
+                if (raster_bounds[2] < tile_bbox_wgs84[0] or raster_bounds[0] > tile_bbox_wgs84[2] or
+                    raster_bounds[3] < tile_bbox_wgs84[1] or raster_bounds[1] > tile_bbox_wgs84[3]):
+                    # Tuile en dehors du raster, retourner une tuile transparente
+                    empty_tile = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+                    response = HttpResponse(content_type='image/png')
+                    empty_tile.save(response, format='PNG')
+                    return response
+                
+                # Transformer le bbox de la tuile vers le CRS du raster si nécessaire
+                if src.crs and src.crs.to_epsg() != 4326:
+                    tile_bbox_transformed = transform_bounds(
+                        'EPSG:4326', src.crs, *tile_bbox_wgs84
+                    )
+                else:
+                    tile_bbox_transformed = tile_bbox_wgs84
+                
+                # Calculer la fenêtre de lecture dans le raster découpé
+                window = from_bounds(
+                    tile_bbox_transformed[0], tile_bbox_transformed[1],
+                    tile_bbox_transformed[2], tile_bbox_transformed[3],
+                    out_transform
+                )
+                
+                # Lire la région correspondant à la tuile
+                window = window.round_lengths().round_offsets()
+                if window.width <= 0 or window.height <= 0:
+                    empty_tile = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+                    response = HttpResponse(content_type='image/png')
+                    empty_tile.save(response, format='PNG')
+                    return response
+                
+                # Extraire la région depuis le raster découpé
+                row_start = max(0, int(window.row_off))
+                row_end = min(band_data.shape[0], int(window.row_off + window.height))
+                col_start = max(0, int(window.col_off))
+                col_end = min(band_data.shape[1], int(window.col_off + window.width))
+                
+                if row_start >= row_end or col_start >= col_end:
+                    empty_tile = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+                    response = HttpResponse(content_type='image/png')
+                    empty_tile.save(response, format='PNG')
+                    return response
+                
+                tile_data = band_data[row_start:row_end, col_start:col_end]
+                
+                # Normaliser avec normalisation adaptative
+                from .services import _normaliser_bande_adaptative
+                if tile_data.dtype == np.float32 or tile_data.dtype == np.float64:
+                    normalized = _normaliser_bande_adaptative(tile_data, gain_default=3.0, target_max=240)
+                else:
+                    normalized = tile_data.astype(np.uint8)
+                
+                # Redimensionner à 256x256 pour la tuile Leaflet
+                img = Image.fromarray(normalized, 'L')
+                img_resized = img.resize((256, 256), Image.Resampling.LANCZOS)
+                
+                # Convertir en RGBA pour permettre la transparence
+                img_rgba = img_resized.convert('RGBA')
+                
+                # Servir directement
+                response = HttpResponse(content_type='image/png')
+                img_rgba.save(response, format='PNG')
+                return response
+                
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {'error': f'Erreur lors de la génération de la tuile: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
 
 class TaskStatusViewSet(viewsets.ViewSet):
@@ -650,3 +1364,58 @@ class HomeView(TemplateView):
         context['annee_reference'] = get_reference_year()
         context['annees_defaut'] = get_years_window()
         return context
+
+
+class LegendesCulturesViewSet(viewsets.ViewSet):
+    """ViewSet pour servir les légendes officielles des cultures RPG"""
+    
+    @action(detail=False, methods=['get'])
+    def liste(self, request):
+        """Retourne toutes les légendes de culture"""
+        import json
+        import os
+        from django.conf import settings
+        
+        json_path = os.path.join(
+            settings.BASE_DIR,
+            'api',
+            'data',
+            'legendes_cultures_rpg.json'
+        )
+        
+        try:
+            with open(json_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                return Response(data, status=status.HTTP_200_OK)
+        except FileNotFoundError:
+            return Response(
+                {'error': 'Fichier de légendes non trouvé'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        except Exception as e:
+            return Response(
+                {'error': f'Erreur lors du chargement: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    @action(detail=False, methods=['get'])
+    def culture(self, request):
+        """Retourne les informations d'une culture spécifique par son code"""
+        code = request.query_params.get('code', '').strip().upper()
+        if not code:
+            return Response(
+                {'error': 'Le paramètre code est requis'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        from .utils_cultures import get_cultures_loader
+        loader = get_cultures_loader()
+        culture_info = loader.get_culture(code)
+        
+        if culture_info:
+            return Response(culture_info, status=status.HTTP_200_OK)
+        else:
+            return Response(
+                {'error': f'Code de culture "{code}" non trouvé'},
+                status=status.HTTP_404_NOT_FOUND
+            )

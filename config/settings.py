@@ -61,13 +61,45 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
+# Détecter si on est dans Docker ou non
+def is_docker_environment():
+    """Détecte si on est dans un conteneur Docker"""
+    # Méthode 1: Vérifier le fichier /.dockerenv
+    if os.path.exists('/.dockerenv'):
+        return True
+    # Méthode 2: Vérifier si HOSTNAME contient le nom du conteneur
+    hostname = os.environ.get('HOSTNAME', '')
+    if hostname and ('idcultures' in hostname.lower() or 'web' in hostname.lower() or 'celery' in hostname.lower()):
+        return True
+    return False
+
+# Déterminer le host de la base de données selon l'environnement
+# Si POSTGRES_HOST est explicitement défini dans l'environnement, l'utiliser
+# Sinon, utiliser 'db' dans Docker, 'localhost' hors Docker
+explicit_postgres_host = os.environ.get('POSTGRES_HOST')
+is_docker = is_docker_environment()
+
+if explicit_postgres_host:
+    # Utiliser la valeur explicite si fournie
+    db_host = explicit_postgres_host
+elif is_docker:
+    # Dans Docker: utiliser le nom du service
+    db_host = 'db'
+else:
+    # Hors Docker: utiliser localhost (le port est exposé)
+    db_host = 'localhost'
+
+# Debug: afficher la configuration (peut être commenté en production)
+if DEBUG:
+    print(f"[DB Config] Docker: {is_docker}, POSTGRES_HOST env: {explicit_postgres_host}, Using host: {db_host}")
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.contrib.gis.db.backends.postgis',
         'NAME': env('POSTGRES_DB', default='idcultures'),
         'USER': env('POSTGRES_USER', default='postgres'),
         'PASSWORD': env('POSTGRES_PASSWORD', default='postgres'),
-        'HOST': env('POSTGRES_HOST', default='db'),
+        'HOST': db_host,
         'PORT': env('POSTGRES_PORT', default='5432'),
     }
 }
@@ -140,8 +172,9 @@ CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_TRACK_STARTED = True
-CELERY_TASK_TIME_LIMIT = 30 * 60  # 30 minutes max par tâche
-CELERY_TASK_SOFT_TIME_LIMIT = 25 * 60  # 25 minutes soft limit
+# Pas de limite de temps pour les tâches (peuvent prendre plusieurs heures si nécessaire)
+CELERY_TASK_TIME_LIMIT = None  # Pas de limite hard
+CELERY_TASK_SOFT_TIME_LIMIT = None  # Pas de limite soft
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1  # Éviter de précharger trop de tâches
 CELERY_WORKER_CONCURRENCY = int(env('CELERY_WORKERS', default='8'))  # Nombre de workers (par défaut: 8)
 

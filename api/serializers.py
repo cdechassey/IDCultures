@@ -1,6 +1,7 @@
 from rest_framework import serializers
 import json
 from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel
+from .utils_cultures import get_cultures_loader
 
 
 def _geometry_to_dict(geometry):
@@ -12,6 +13,8 @@ def _geometry_to_dict(geometry):
 
 class TelepacParcelleSerializer(serializers.ModelSerializer):
     geometry = serializers.SerializerMethodField()
+    libelle_culture_complet = serializers.SerializerMethodField()
+    culture_officielle = serializers.SerializerMethodField()
 
     class Meta:
         model = TelepacParcelle
@@ -19,6 +22,44 @@ class TelepacParcelleSerializer(serializers.ModelSerializer):
 
     def get_geometry(self, obj):
         return _geometry_to_dict(obj.geometry)
+    
+    def get_libelle_culture_complet(self, obj):
+        """Retourne le libellé avec code et nom développé: 'AVP - Avoine de printemps'"""
+        code = obj.code_culture or ''
+        libelle_existant = obj.libelle_culture or ''
+        
+        loader = get_cultures_loader()
+        culture_info = loader.get_culture(code)
+        
+        if culture_info:
+            libelle_officiel = culture_info.get('libelle', libelle_existant)
+            # Format: "CODE - Nom développé"
+            return f"{code} - {libelle_officiel}" if code else libelle_officiel
+        
+        # Fallback si pas trouvé dans les données officielles
+        if libelle_existant:
+            return f"{code} - {libelle_existant}" if code else libelle_existant
+        return code if code else 'Non spécifié'
+    
+    def get_culture_officielle(self, obj):
+        """Retourne les informations officielles complètes de la culture"""
+        code = obj.code_culture or ''
+        if not code:
+            return None
+        
+        loader = get_cultures_loader()
+        culture_info = loader.get_culture(code)
+        
+        if culture_info:
+            return {
+                'code': code,
+                'libelle': culture_info.get('libelle'),
+                'description': culture_info.get('description'),
+                'categorie': culture_info.get('categorie'),
+                'nom_chapitre': culture_info.get('nom_chapitre'),
+                'categorie_ecoregime': culture_info.get('categorie_ecoregime'),
+            }
+        return None
 
 
 class AnalyseCultureSerializer(serializers.ModelSerializer):
@@ -27,6 +68,8 @@ class AnalyseCultureSerializer(serializers.ModelSerializer):
     parcelle_id = serializers.IntegerField(write_only=True, required=False)
     bandes = serializers.SerializerMethodField()
     probable = serializers.SerializerMethodField()
+    libelle_culture_complet = serializers.SerializerMethodField()
+    culture_officielle = serializers.SerializerMethodField()
 
     class Meta:
         model = AnalyseCulture
@@ -70,6 +113,45 @@ class AnalyseCultureSerializer(serializers.ModelSerializer):
             return bool(obj.donnees_sentinel.get('probable', False))
         except Exception:
             return False
+    
+    def get_libelle_culture_complet(self, obj):
+        """Retourne le libellé avec code et nom développé: 'AVP - Avoine de printemps'"""
+        # Priorité: code_culture de l'analyse, sinon celui de la parcelle
+        code = obj.code_culture or (obj.parcelle.code_culture if obj.parcelle else None) or ''
+        libelle_existant = obj.libelle_culture or (obj.parcelle.libelle_culture if obj.parcelle else None) or ''
+        
+        loader = get_cultures_loader()
+        culture_info = loader.get_culture(code)
+        
+        if culture_info:
+            libelle_officiel = culture_info.get('libelle', libelle_existant)
+            # Format: "CODE - Nom développé"
+            return f"{code} - {libelle_officiel}" if code else libelle_officiel
+        
+        # Fallback si pas trouvé dans les données officielles
+        if libelle_existant:
+            return f"{code} - {libelle_existant}" if code else libelle_existant
+        return code if code else 'Non spécifié'
+    
+    def get_culture_officielle(self, obj):
+        """Retourne les informations officielles complètes de la culture"""
+        code = obj.code_culture or (obj.parcelle.code_culture if obj.parcelle else None) or ''
+        if not code:
+            return None
+        
+        loader = get_cultures_loader()
+        culture_info = loader.get_culture(code)
+        
+        if culture_info:
+            return {
+                'code': code,
+                'libelle': culture_info.get('libelle'),
+                'description': culture_info.get('description'),
+                'categorie': culture_info.get('categorie'),
+                'nom_chapitre': culture_info.get('nom_chapitre'),
+                'categorie_ecoregime': culture_info.get('categorie_ecoregime'),
+            }
+        return None
 
 
 class ZoneAnalyseSerializer(serializers.ModelSerializer):
@@ -118,18 +200,50 @@ class ZoneAnalyseSerializer(serializers.ModelSerializer):
                     'created_at': b.created_at.isoformat() if b.created_at else None
                 })
             
+            # Enrichir avec les libellés officiels
+            code_culture = a.code_culture or (a.parcelle.code_culture if a.parcelle else None) or ''
+            loader = get_cultures_loader()
+            culture_info = loader.get_culture(code_culture) if code_culture else None
+            
+            libelle_complet = None
+            if culture_info:
+                libelle_officiel = culture_info.get('libelle', a.libelle_culture or '')
+                libelle_complet = f"{code_culture} - {libelle_officiel}" if code_culture else libelle_officiel
+            elif code_culture:
+                libelle_existant = a.libelle_culture or (a.parcelle.libelle_culture if a.parcelle else None) or ''
+                libelle_complet = f"{code_culture} - {libelle_existant}" if libelle_existant else code_culture
+            
+            # Libellé complet pour la parcelle
+            parcelle_libelle_complet = None
+            if a.parcelle:
+                parcelle_code = a.parcelle.code_culture or ''
+                parcelle_culture_info = loader.get_culture(parcelle_code) if parcelle_code else None
+                if parcelle_culture_info:
+                    parcelle_libelle_officiel = parcelle_culture_info.get('libelle', a.parcelle.libelle_culture or '')
+                    parcelle_libelle_complet = f"{parcelle_code} - {parcelle_libelle_officiel}" if parcelle_code else parcelle_libelle_officiel
+                elif parcelle_code:
+                    parcelle_libelle_complet = f"{parcelle_code} - {a.parcelle.libelle_culture}" if a.parcelle.libelle_culture else parcelle_code
+            
             result.append({
                 'id': a.id,
                 'parcelle': {
                     'id': a.parcelle.id if a.parcelle else None,
                     'code_parcelle': a.parcelle.code_parcelle if a.parcelle else None,
                     'libelle_culture': a.parcelle.libelle_culture if a.parcelle else None,
+                    'libelle_culture_complet': parcelle_libelle_complet,
                 } if a.parcelle else None,
                 'annee': a.annee,
                 'libelle_culture': a.libelle_culture,
-                'code_culture': a.code_culture,
+                'libelle_culture_complet': libelle_complet,
+                'code_culture': code_culture,
                 'confiance': a.confiance,
                 'probable': bool((a.donnees_sentinel or {}).get('probable', False)),
+                'culture_officielle': {
+                    'code': code_culture,
+                    'libelle': culture_info.get('libelle') if culture_info else None,
+                    'description': culture_info.get('description') if culture_info else None,
+                    'categorie': culture_info.get('categorie') if culture_info else None,
+                } if culture_info else None,
                 'bandes': bandes_data,
                 'created_at': a.created_at.isoformat() if a.created_at else None
             })
@@ -146,8 +260,21 @@ class BandeSentinelSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
     def get_fichier_url(self, obj):
+        request = self.context.get('request')
+        
+        # Vérifier si on peut utiliser le TIFF (si tile_id est dans les métadonnées)
+        metadata = obj.metadata or {}
+        tile_id = metadata.get('tile_id')
+        
+        # Si on a un tile_id, utiliser l'endpoint de tuiles (système de tuiles pour Leaflet)
+        # Même si un fichier PNG existe, on préfère les tuiles pour de meilleures performances
+        if tile_id and request:
+            # URL de l'endpoint de tuiles (format Leaflet standard)
+            # Le frontend utilisera L.tileLayer avec cette URL comme template
+            return request.build_absolute_uri(f'/api/bandes/{obj.id}/tuiles/{{z}}/{{x}}/{{y}}.png')
+        
+        # Sinon, utiliser le fichier PNG classique (compatibilité avec anciennes données)
         if obj.fichier:
-            request = self.context.get('request')
             if request:
                 # S'assurer que l'URL est absolue et correctement formatée
                 url = obj.fichier.url
@@ -160,6 +287,8 @@ class BandeSentinelSerializer(serializers.ModelSerializer):
             if not url.startswith('/'):
                 url = '/' + url
             return url
+        
+        # Si pas de fichier et pas de tile_id, retourner None
         return None
 
 

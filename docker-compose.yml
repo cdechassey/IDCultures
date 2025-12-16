@@ -53,6 +53,7 @@ services:
       - SENTINELHUB_CLIENT_SECRET=${SENTINELHUB_CLIENT_SECRET:-}
       - CELERY_BROKER_URL=redis://redis:6379/0
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - GDAL_MEM_ENABLE_OPEN=YES
 
   celery:
     build: .
@@ -77,6 +78,7 @@ services:
       - CELERY_BROKER_URL=redis://redis:6379/0
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
       - CELERY_WORKERS=${CELERY_WORKERS:-8}
+      - GDAL_MEM_ENABLE_OPEN=YES
 
 volumes:
   postgres_data:

@@ -1,3 +1,4 @@
+import os
 from django.contrib.gis.db import models
 from django.contrib.gis.geos import Polygon
 from django.db.models.signals import post_delete
@@ -94,9 +95,22 @@ def supprimer_fichier_bande(sender, instance, **kwargs):
     """
     Supprime le fichier associé dans le stockage lorsque l'enregistrement est supprimé.
     Cela inclut les cas où une zone est supprimée (cascade sur analyses -> bandes).
+    Nettoie aussi les dossiers vides après suppression.
     """
+    from django.conf import settings
+    from api.utils import nettoyer_dossier_parent_si_vide
+    
     if instance.fichier:
+        # Sauvegarder le chemin du fichier avant suppression
+        fichier_path = instance.fichier.path if hasattr(instance.fichier, 'path') else None
+        
+        # Supprimer le fichier
         instance.fichier.delete(save=False)
+        
+        # Nettoyer les dossiers parents vides
+        if fichier_path:
+            base_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel')
+            nettoyer_dossier_parent_si_vide(fichier_path, base_dir)
 
 
 def current_year():

@@ -5,7 +5,8 @@ from .views import (
     ZoneAnalyseViewSet, 
     AnalyseCultureViewSet, 
     BandeSentinelViewSet,
-    TaskStatusViewSet
+    TaskStatusViewSet,
+    LegendesCulturesViewSet
 )
 
 router = DefaultRouter()
@@ -14,6 +15,7 @@ router.register(r'zones', ZoneAnalyseViewSet, basename='zones')
 router.register(r'analyses', AnalyseCultureViewSet, basename='analyses')
 router.register(r'bandes', BandeSentinelViewSet, basename='bandes')
 router.register(r'tasks', TaskStatusViewSet, basename='tasks')
+router.register(r'legendes-cultures', LegendesCulturesViewSet, basename='legendes-cultures')
 
 urlpatterns = [
     path('', include(router.urls)),
