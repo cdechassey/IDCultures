@@ -1,6 +1,17 @@
 import React, { useState, useMemo } from 'react'
 import './CalendarView.css'
 
+// Fonction utilitaire pour formater une date
+const formatDate = (dateStr) => {
+  if (!dateStr) return ''
+  const date = new Date(dateStr)
+  return date.toLocaleDateString('fr-FR', { 
+    day: '2-digit', 
+    month: '2-digit', 
+    year: 'numeric' 
+  })
+}
+
 const CalendarView = ({ availableDates, selectedDate, onDateSelect, onClose }) => {
   const [currentMonth, setCurrentMonth] = useState(() => {
     // Commencer au mois de la date sélectionnée ou du premier jour disponible
@@ -30,13 +41,22 @@ const CalendarView = ({ availableDates, selectedDate, onDateSelect, onClose }) =
     const days = []
     
     // Ajouter les jours du mois précédent pour compléter la première semaine
-    const prevMonth = new Date(year, month - 1, 0)
+    // En France, la semaine commence le lundi
+    // startingDayOfWeek est maintenant 0 = Lundi, 1 = Mardi, etc.
+    const prevMonth = new Date(year, month, 0) // Dernier jour du mois précédent
     const daysInPrevMonth = prevMonth.getDate()
+    const prevMonthNum = month === 0 ? 12 : month
+    const prevYear = month === 0 ? year - 1 : year
+    
     for (let i = startingDayOfWeek - 1; i >= 0; i--) {
+      const dayNum = daysInPrevMonth - i
+      const dayDate = new Date(prevYear, prevMonthNum - 1, dayNum)
+      const dateStr = `${prevYear}-${String(prevMonthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`
       days.push({
-        date: new Date(year, month - 1, daysInPrevMonth - i),
+        date: dayDate,
         isCurrentMonth: false,
-        isAvailable: false
+        isAvailable: availableDatesSet.has(dateStr),
+        dateStr: availableDatesSet.has(dateStr) ? dateStr : null
       })
     }
 
@@ -54,11 +74,17 @@ const CalendarView = ({ availableDates, selectedDate, onDateSelect, onClose }) =
 
     // Ajouter les jours du mois suivant pour compléter la dernière semaine
     const remainingDays = 42 - days.length // 6 semaines * 7 jours
+    const nextMonthNum = month + 2 > 12 ? 1 : month + 2
+    const nextYear = month + 2 > 12 ? year + 1 : year
+    
     for (let day = 1; day <= remainingDays; day++) {
+      const dayDate = new Date(nextYear, nextMonthNum - 1, day)
+      const dateStr = `${nextYear}-${String(nextMonthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`
       days.push({
-        date: new Date(year, month + 1, day),
+        date: dayDate,
         isCurrentMonth: false,
-        isAvailable: false
+        isAvailable: availableDatesSet.has(dateStr),
+        dateStr: availableDatesSet.has(dateStr) ? dateStr : null
       })
     }
 
@@ -67,7 +93,8 @@ const CalendarView = ({ availableDates, selectedDate, onDateSelect, onClose }) =
 
   const monthNames = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 
                       'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre']
-  const dayNames = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam']
+  // Semaine commence le lundi en France
+  const dayNames = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim']
 
   const goToPreviousMonth = () => {
     setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1))
@@ -172,16 +199,6 @@ const CalendarView = ({ availableDates, selectedDate, onDateSelect, onClose }) =
       </div>
     </div>
   )
-}
-
-const formatDate = (dateStr) => {
-  if (!dateStr) return ''
-  const date = new Date(dateStr)
-  return date.toLocaleDateString('fr-FR', { 
-    day: '2-digit', 
-    month: '2-digit', 
-    year: 'numeric' 
-  })
 }
 
 export default CalendarView

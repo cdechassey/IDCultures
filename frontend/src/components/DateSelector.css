@@ -43,6 +43,11 @@
   cursor: not-allowed;
 }
 
+/* Les boutons ne sont plus désactivés, ils font un cycle */
+.nav-btn {
+  /* Toujours actif pour permettre la navigation cyclique */
+}
+
 .date-display {
   display: flex;
   align-items: center;

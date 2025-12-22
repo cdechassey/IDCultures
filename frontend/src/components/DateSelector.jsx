@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react'
+import CalendarView from './CalendarView'
 import './DateSelector.css'
 
 const DateSelector = ({ bandes, selectedDate, onDateChange }) => {
