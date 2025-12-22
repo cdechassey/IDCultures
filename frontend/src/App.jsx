@@ -26,6 +26,25 @@ function App() {
     }
   }, [zones, selectedZone])
 
+  // Rafraîchir automatiquement les zones toutes les 5 secondes si une analyse est en cours
+  useEffect(() => {
+    // Vérifier si une analyse est en cours (zone avec analyses_parcelles mais peu ou pas de bandes)
+    const hasActiveAnalysis = zones.some(zone => {
+      if (!zone.analyses_parcelles || zone.analyses_parcelles.length === 0) return false
+      // Si une analyse a moins de 3 bandes, l'analyse est probablement en cours
+      return zone.analyses_parcelles.some(a => !a.bandes || a.bandes.length < 3)
+    })
+
+    if (hasActiveAnalysis) {
+      const interval = setInterval(() => {
+        loadData()
+      }, 5000) // Rafraîchir toutes les 5 secondes
+
+      return () => clearInterval(interval)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zones])
+
   const loadData = async () => {
     setLoading(true)
     setError(null)
@@ -35,9 +54,21 @@ function App() {
         fetch('/api/telepac/').then(r => r.json()),
         fetch('/api/zones/').then(r => r.json())
       ])
-      setAnalyses(analysesRes.results || analysesRes)
-      setParcelles(parcellesRes.results || parcellesRes)
-      setZones(zonesRes.results || zonesRes)
+      const newAnalyses = analysesRes.results || analysesRes
+      const newParcelles = parcellesRes.results || parcellesRes
+      const newZones = zonesRes.results || zonesRes
+      
+      setAnalyses(newAnalyses)
+      setParcelles(newParcelles)
+      setZones(newZones)
+      
+      // Mettre à jour selectedZone si elle existe pour avoir les nouvelles données (notamment les bandes)
+      if (selectedZone) {
+        const updatedZone = newZones.find(z => z.id === selectedZone.id)
+        if (updatedZone) {
+          setSelectedZone(updatedZone)
+        }
+      }
     } catch (err) {
       setError('Erreur lors du chargement des données: ' + err.message)
       console.error(err)

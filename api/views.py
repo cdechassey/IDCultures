@@ -127,6 +127,16 @@ class ZoneAnalyseViewSet(viewsets.ModelViewSet):
     serializer_class = ZoneAnalyseSerializer
     pagination_class = None  # Désactiver la pagination pour cette vue
 
+    def get_queryset(self):
+        """Optimise les requêtes en préchargeant les analyses et leurs bandes"""
+        queryset = ZoneAnalyse.objects.all()
+        # Précharger les analyses avec leurs parcelles et bandes pour éviter les requêtes N+1
+        queryset = queryset.prefetch_related(
+            'analyses_parcelles__parcelle',
+            'analyses_parcelles__bandes'
+        )
+        return queryset
+
     def get_serializer_class(self):
         if self.action == 'create':
             return ZoneAnalyseCreateSerializer

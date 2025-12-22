@@ -2369,15 +2369,17 @@ class CultureIdentificationService:
                 indices_masques[idx_name] = idx_array_masque
             
             print(f"✅ Masque appliqué aux indices: {mask_visible_count}/{height*width} pixels visibles ({100*mask_visible_count/(height*width):.1f}%)")
-            return indices_masques
+            # Retourner les indices masqués ET le masque pour la validation
+            return indices_masques, mask_array
             
         except Exception as e:
             print(f"⚠️ Erreur lors de l'application du masque aux indices: {e}")
             import traceback
             traceback.print_exc()
-            return indices  # Retourner les indices non masqués en cas d'erreur
+            # Retourner les indices non masqués en cas d'erreur (sans masque)
+            return indices
     
-    def _sauvegarder_indices_tiff(self, indices, output_path, metadata=None):
+    def _sauvegarder_indices_tiff(self, indices, output_path, metadata=None, mask_array=None):
         """
         Sauvegarde les indices dans un fichier TIFF multi-bandes
         
@@ -2385,6 +2387,7 @@ class CultureIdentificationService:
             indices: Dictionnaire avec les indices (clés: noms d'indices, valeurs: arrays numpy)
             output_path: Chemin du fichier TIFF de sortie
             metadata: Métadonnées à ajouter au TIFF
+            mask_array: Masque de parcelle (255 = visible, 0 = masqué). Si fourni, les NaN sont comptés uniquement parmi les pixels visibles.
         """
         import rasterio
         from rasterio.transform import from_bounds
@@ -2405,14 +2408,35 @@ class CultureIdentificationService:
                 continue
             
             # Vérifier les valeurs invalides
-            nan_count = np.sum(np.isnan(idx_array))
-            inf_count = np.sum(np.isinf(idx_array))
-            total_pixels = idx_array.size
-            
-            # Si plus de 50% des pixels sont NaN ou inf, ignorer l'indice
-            if (nan_count + inf_count) > (total_pixels * 0.5):
-                print(f"⚠️ L'indice {idx_name} contient trop de valeurs invalides (NaN: {nan_count}, Inf: {inf_count}) - ignoré")
-                continue
+            # Si on a un masque, compter les NaN uniquement parmi les pixels visibles
+            if mask_array is not None and mask_array.shape == idx_array.shape:
+                # Masque: 255 = visible, 0 = masqué
+                visible_mask = (mask_array == 255)
+                visible_pixels = idx_array[visible_mask]
+                
+                if len(visible_pixels) > 0:
+                    nan_count = np.sum(np.isnan(visible_pixels))
+                    inf_count = np.sum(np.isinf(visible_pixels))
+                    total_visible_pixels = len(visible_pixels)
+                    
+                    # Si plus de 50% des pixels VISIBLES sont NaN ou inf, ignorer l'indice
+                    if (nan_count + inf_count) > (total_visible_pixels * 0.5):
+                        print(f"⚠️ L'indice {idx_name} contient trop de valeurs invalides parmi les pixels visibles (NaN: {nan_count}/{total_visible_pixels}, Inf: {inf_count}) - ignoré")
+                        continue
+                else:
+                    # Aucun pixel visible, ignorer l'indice
+                    print(f"⚠️ L'indice {idx_name} n'a aucun pixel visible - ignoré")
+                    continue
+            else:
+                # Pas de masque, compter sur tous les pixels (comportement par défaut)
+                nan_count = np.sum(np.isnan(idx_array))
+                inf_count = np.sum(np.isinf(idx_array))
+                total_pixels = idx_array.size
+                
+                # Si plus de 50% des pixels sont NaN ou inf, ignorer l'indice
+                if (nan_count + inf_count) > (total_pixels * 0.5):
+                    print(f"⚠️ L'indice {idx_name} contient trop de valeurs invalides (NaN: {nan_count}, Inf: {inf_count}) - ignoré")
+                    continue
             
             # Vérifier que l'indice n'est pas entièrement à zéro (sauf si c'est normal pour certains indices)
             if np.all(idx_array == 0):
@@ -2573,12 +2597,18 @@ class CultureIdentificationService:
             
             # Appliquer le masque de la parcelle aux indices (comme pour les bandes)
             parcelle = analyse.parcelle if hasattr(analyse, 'parcelle') else None
+            mask_array = None
             if parcelle and parcelle.geometry and metadata.get('bbox'):
                 print(f"✂️ Application du masque de la parcelle aux indices...")
-                indices = self._appliquer_masque_parcelle_indices(indices, metadata['bbox'], parcelle.geometry)
-                if not indices:
+                result = self._appliquer_masque_parcelle_indices(indices, metadata['bbox'], parcelle.geometry)
+                if result is None:
                     print(f"⚠️ Échec de l'application du masque aux indices")
                     return None
+                # Le résultat peut être soit (indices, mask) soit juste indices (rétrocompatibilité)
+                if isinstance(result, tuple) and len(result) == 2:
+                    indices, mask_array = result
+                else:
+                    indices = result
             
             # Préparer le chemin de sauvegarde
             # Nouvelle structure : indices_sentinel/{annee}/
@@ -2588,8 +2618,8 @@ class CultureIdentificationService:
             filename = f"indices_{resolution}m_{date_debut}_{date_fin}.tif"
             output_path = os.path.join(save_dir, filename)
             
-            # Sauvegarder les indices en TIFF
-            if not self._sauvegarder_indices_tiff(indices, output_path, metadata):
+            # Sauvegarder les indices en TIFF (passer le masque pour une validation correcte)
+            if not self._sauvegarder_indices_tiff(indices, output_path, metadata, mask_array):
                 print(f"⚠️ Échec de la sauvegarde des indices pour la date {date_debut}")
                 return None
             

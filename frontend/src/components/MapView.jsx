@@ -7,6 +7,7 @@ import TileViewer from './TileViewer'
 import DateSelector from './DateSelector'
 import BandeSelector from './BandeSelector'
 import IndiceSelector from './IndiceSelector'
+import AddressSearch from './AddressSearch'
 import { zonesService, indicesService, bandesService } from '../services/api'
 import Histogram from './Histogram'
 import './MapView.css'
@@ -83,8 +84,18 @@ const MapView = ({
   }
 
   // Récupérer toutes les analyses de la zone sélectionnée
+  // Priorité: utiliser les analyses depuis selectedZone.analyses_parcelles si disponible
+  // Sinon, fallback sur la liste globale analyses filtrée par zone
   const zoneAnalyses = useMemo(() => {
-    if (!selectedZone || !analyses || analyses.length === 0) return []
+    if (!selectedZone) return []
+    
+    // Si la zone a des analyses_parcelles (depuis /api/zones/), les utiliser
+    if (selectedZone.analyses_parcelles && Array.isArray(selectedZone.analyses_parcelles)) {
+      return selectedZone.analyses_parcelles
+    }
+    
+    // Sinon, utiliser la liste globale analyses filtrée par zone
+    if (!analyses || analyses.length === 0) return []
     
     const zoneId = typeof selectedZone === 'object' ? selectedZone.id : selectedZone
     return analyses.filter(a => {
@@ -207,38 +218,66 @@ const MapView = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [availableDates])
 
+  // Fonction pour initialiser la carte sur Fresnoy le Luat
+  const initializeMapToFresnoyLeLuat = async () => {
+    if (!MAPBOX_TOKEN) return { center: [2.0, 49.2], zoom: 13 }
+
+    try {
+      // Rechercher les coordonnées de Fresnoy le Luat via l'API Geocoding
+      const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/Fresnoy le Luat.json?access_token=${MAPBOX_TOKEN}&country=fr&limit=1`
+      const response = await fetch(url)
+      const data = await response.json()
+      
+      if (data.features && data.features.length > 0) {
+        const [lng, lat] = data.features[0].center
+        return { center: [lng, lat], zoom: 13 }
+      }
+    } catch (error) {
+      console.warn('Erreur lors de la recherche de Fresnoy le Luat, utilisation des coordonnées par défaut:', error)
+    }
+    
+    // Coordonnées par défaut pour Fresnoy le Luat (Oise, France)
+    return { center: [2.0, 49.2], zoom: 13 }
+  }
+
   // Initialiser la carte
   useEffect(() => {
     if (map.current || !MAPBOX_TOKEN) return // La carte est déjà initialisée ou pas de token
 
-    try {
-      map.current = new mapboxgl.Map({
-        container: mapContainer.current,
-        style: 'mapbox://styles/mapbox/satellite-v9',
-        center: [2.0, 46.5], // Centre de la France
-        zoom: 6
-      })
+    const initMap = async () => {
+      try {
+        const initialLocation = await initializeMapToFresnoyLeLuat()
+        
+        map.current = new mapboxgl.Map({
+          container: mapContainer.current,
+          style: 'mapbox://styles/mapbox/satellite-v9',
+          center: initialLocation.center,
+          zoom: initialLocation.zoom
+        })
 
-      map.current.on('load', () => {
-        setMapLoaded(true)
-        // Vérifier si le style est déjà chargé
-        if (map.current.isStyleLoaded()) {
+        map.current.on('load', () => {
+          setMapLoaded(true)
+          // Vérifier si le style est déjà chargé
+          if (map.current.isStyleLoaded()) {
+            setStyleLoaded(true)
+          }
+        })
+        
+        // Écouter aussi l'événement style.load pour s'assurer que le style est chargé
+        map.current.on('style.load', () => {
           setStyleLoaded(true)
-        }
-      })
-      
-      // Écouter aussi l'événement style.load pour s'assurer que le style est chargé
-      map.current.on('style.load', () => {
-        setStyleLoaded(true)
-      })
+        })
 
-      map.current.on('error', (e) => {
-        console.error('Erreur Mapbox:', e)
-        setMapLoaded(false)
-      })
-    } catch (error) {
-      console.error('Erreur lors de l\'initialisation de la carte:', error)
+        map.current.on('error', (e) => {
+          console.error('Erreur Mapbox:', e)
+          setMapLoaded(false)
+        })
+      } catch (error) {
+        console.error('Erreur lors de l\'initialisation de la carte:', error)
+      }
     }
+
+    initMap()
 
     return () => {
       if (map.current) {
@@ -1536,6 +1575,8 @@ const MapView = ({
   return (
     <div className="map-view">
       <div ref={mapContainer} className="map-container" />
+      
+      <AddressSearch map={map} mapLoaded={mapLoaded} />
 
       <div className="map-controls">
         <button
