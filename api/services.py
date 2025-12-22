@@ -1,5 +1,6 @@
 from django.conf import settings
-from .models import ZoneAnalyse, AnalyseCulture, TelepacParcelle, BandeSentinel
+from django.db.models import Q
+from .models import ZoneAnalyse, AnalyseCulture, TelepacParcelle, BandeSentinel, IndiceSentinel
 from .utils import get_years_window
 import numpy as np
 import requests
@@ -1197,9 +1198,14 @@ class SentinelHubService:
                             cloud_ratio_scl = float(np.mean(scl_mask))
                             print(f"  Cloud ratio SCL: {cloud_ratio_scl:.2%} (classes nuages)")
                         
+                        # Organiser par bande : save_dir contient déjà l'année, créer {band}/
+                        # Créer le sous-dossier pour cette bande
+                        band_dir = os.path.join(save_dir, band)
+                        os.makedirs(band_dir, exist_ok=True)
+                        
                         # Nom de fichier pour cette bande
                         band_filename = f"bande_{band}_{start_date}_{end_date}.png"
-                        band_path = os.path.join(save_dir, band_filename)
+                        band_path = os.path.join(band_dir, band_filename)
                         
                         # Vérifier les valeurs avant découpage
                         if np.any(valid_mask):
@@ -1636,6 +1642,11 @@ class CultureIdentificationService:
 
     def analyser_zone(self, zone, annee, force=False, utiliser_api=True):
         """Analyse une zone : trouve les parcelles et les analyse"""
+        # IMPORTANT: Télécharger d'abord le RPG pour avoir les borders avant de lancer le téléchargement des tuiles
+        if utiliser_api:
+            # Enregistrer les parcelles trouvées dans la base de données (télécharge le RPG)
+            self.telepac_service.enregistrer_parcelles_zone(zone, [annee], forcer_mise_a_jour=False)
+        
         # Trouver les parcelles dans la zone
         parcelles_trouvees = self.telepac_service.chercher_parcelles(zone, annee, utiliser_api=utiliser_api)
         
@@ -1643,9 +1654,6 @@ class CultureIdentificationService:
         
         # Si des parcelles sont trouvées, on suit le chemin classique
         if parcelles_trouvees:
-            if utiliser_api:
-                # Enregistrer les parcelles trouvées dans la base de données
-                self.telepac_service.enregistrer_parcelles_zone(zone, [annee], forcer_mise_a_jour=False)
             
             for parcelle_data in parcelles_trouvees:
                 code_parcelle = parcelle_data['code_parcelle']
@@ -1717,42 +1725,9 @@ class CultureIdentificationService:
         if analyses_ml:
             return analyses_ml
         
-        # Toujours rien : créer une analyse placeholder pour la zone/année (année n sans référence)
-        analyse_placeholder, _ = AnalyseCulture.objects.get_or_create(
-            parcelle=None,
-            zone=zone,
-            annee=annee,
-            defaults={
-                'libelle_culture': None,  # Sera prédit par le ML
-                'code_culture': None,
-                'confiance': None,
-            }
-        )
-        
-        # marquer probable dans donnees_sentinel
-        donnees = analyse_placeholder.donnees_sentinel or {}
-        donnees['probable'] = True
-        donnees['source_parcelle_annee'] = None
-        donnees['prediction_ml_requise'] = True
-        donnees['type'] = 'zone_annee_n'  # Zone année n sans référence parcelle
-        analyse_placeholder.donnees_sentinel = donnees
-        analyse_placeholder.save()
-        
-        # Tenter de télécharger des bandes directement sur la géométrie de la zone
-        try:
-            self.telecharger_bandes_analyse(analyse_placeholder, resolution=10, geometry_override=zone.geometry)
-            
-            # Si des bandes ont été téléchargées, utiliser le ML pour prédire la culture
-            if analyse_placeholder.bandes.count() >= 3:
-                try:
-                    self.predire_culture_ml(analyse_placeholder)
-                except Exception as e:
-                    print(f"⚠️ Prédiction ML échouée pour analyse {analyse_placeholder.id}: {e}")
-        except Exception as e:
-            # Ne pas bloquer si le téléchargement échoue
-            print(f"⚠ Téléchargement des bandes pour la zone {zone.id} (sans RPG) échoué: {e}")
-        
-        analyses.append(analyse_placeholder)
+        # Aucune parcelle trouvée : retourner une liste vide
+        # On ne télécharge plus de tuiles avec la forme de la zone
+        print(f"⚠️ Aucune parcelle trouvée pour la zone {zone.id} et l'année {annee}. Impossible d'analyser sans parcelles.")
         return analyses
 
     def analyser_parcelle(self, parcelle, zone=None, annee=None, force=False, telecharger_tuiles_auto=True):
@@ -1921,39 +1896,41 @@ class CultureIdentificationService:
         Télécharge toutes les bandes spectrales Sentinel Hub pour une analyse
         Récupère toutes les images disponibles pour l'année de l'analyse
         
+        IMPORTANT: Les tuiles doivent TOUJOURS avoir la forme de la parcelle, jamais de la zone.
+        
         Args:
             analyse: AnalyseCulture à traiter
             periode: Paramètre ignoré (conservé pour compatibilité)
             resolution: Résolution en mètres (10, 20, ou 60)
-            geometry_override: Géométrie à utiliser à la place de celle de la parcelle/zone
+            geometry_override: Géométrie à utiliser pour le téléchargement (ex: parcelle n-1)
         """
         parcelle = analyse.parcelle if hasattr(analyse, 'parcelle') else None
         
-        # IMPORTANT: Utiliser TOUJOURS la géométrie de la parcelle pour le téléchargement si elle existe
-        # Ne pas utiliser la géométrie de la zone si une parcelle existe
+        # IMPORTANT: Utiliser TOUJOURS la géométrie de la parcelle pour le téléchargement
         # geometry_override peut être utilisé pour forcer une géométrie spécifique (ex: parcelle n-1)
         if geometry_override:
             geometry = geometry_override
         elif parcelle and parcelle.geometry:
             # Priorité 1: Géométrie de la parcelle
             geometry = parcelle.geometry
-        elif analyse and hasattr(analyse, 'zone') and analyse.zone and analyse.zone.geometry:
-            # Priorité 2: Géométrie de la zone (seulement si pas de parcelle)
-            geometry = analyse.zone.geometry
         else:
-            geometry = None
+            # Pas de parcelle : impossible de télécharger (on ne télécharge plus avec la forme de la zone)
+            print(f"⚠️ Impossible de télécharger les bandes pour l'analyse {analyse.id}: aucune parcelle disponible")
+            return []
         
-        # Pour le découpage, utiliser toujours la géométrie de la parcelle si elle existe
-        # Sinon utiliser la géométrie de téléchargement (zone)
-        parcelle_geometry_for_clipping = parcelle.geometry if parcelle and parcelle.geometry else geometry
+        # Pour le découpage, utiliser TOUJOURS la géométrie de la parcelle
+        # Les tuiles doivent avoir la forme de la parcelle, pas de la zone
+        if not parcelle or not parcelle.geometry:
+            print(f"⚠️ Impossible de découper les tuiles: aucune géométrie de parcelle disponible pour l'analyse {analyse.id}")
+            return []
+        
+        parcelle_geometry_for_clipping = parcelle.geometry
         
         # Log pour debug
         if parcelle and parcelle.geometry:
-            print(f"✅ Utilisation de la géométrie de la parcelle {parcelle.code_parcelle} pour le téléchargement")
-        elif geometry:
-            print(f"⚠️ Utilisation de la géométrie de la zone (pas de parcelle) pour le téléchargement")
+            print(f"✅ Utilisation de la géométrie de la parcelle {parcelle.code_parcelle} pour le téléchargement et le découpage")
         
-        code_support = parcelle.code_parcelle if parcelle else f"zone_{analyse.zone.id if analyse and hasattr(analyse, 'zone') and analyse.zone else 'sans_parcelle'}"
+        code_support = parcelle.code_parcelle if parcelle else f"parcelle_manquante_{analyse.id}"
         if geometry is None:
             print(f"⚠️ Impossible de télécharger les bandes: aucune géométrie disponible pour l'analyse {analyse.id if analyse else 'None'}")
             return []
@@ -2001,7 +1978,8 @@ class CultureIdentificationService:
                     time.sleep(delay)
                 
                 # Télécharger toutes les bandes pour cette période
-                save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"{code_support}_{annee}")
+                # Nouvelle structure : bandes_sentinel/{annee}/
+                save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', str(annee))
                 os.makedirs(save_dir, exist_ok=True)
                 
                 resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
@@ -2014,6 +1992,7 @@ class CultureIdentificationService:
                 )
                 
                 # Créer un enregistrement pour chaque bande
+                bandes_telechargees_iteration = []  # Bandes téléchargées dans cette itération uniquement
                 for resultat_bande in resultats_bandes:
                     if resultat_bande['bande'] == 'ALL':
                         continue
@@ -2029,11 +2008,25 @@ class CultureIdentificationService:
                     )
                     if bande:
                         bandes_telechargees.append(bande)
+                        bandes_telechargees_iteration.append(bande)
+                
+                # Générer les indices UNIQUEMENT après avoir téléchargé les bandes de cette itération
+                # Utiliser uniquement les bandes téléchargées dans cette itération
+                if bandes_telechargees_iteration:
+                    # Collecter les dates uniques des bandes téléchargées dans cette itération
+                    dates_avec_bandes = set()
+                    for bande in bandes_telechargees_iteration:
+                        dates_avec_bandes.add((bande.date_debut, bande.date_fin))
+                    
+                    # Générer les indices pour chaque date unique avec des bandes
+                    for date_deb, date_fin in dates_avec_bandes:
+                        self._generer_indices_pour_date(analyse, date_deb, date_fin, resolution)
         else:
             # Télécharger pour chaque image disponible
             print(f"Téléchargement des bandes pour {len(images_disponibles)} image(s) disponible(s)")
             
-            save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', f"{code_support}_{annee}")
+            # Nouvelle structure : bandes_sentinel/{annee}/
+            save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', str(annee))
             os.makedirs(save_dir, exist_ok=True)
             
             for idx, image_info in enumerate(images_disponibles):
@@ -2061,6 +2054,7 @@ class CultureIdentificationService:
                 )
                 
                 # Créer un enregistrement pour chaque bande avec la date exacte de l'image
+                bandes_telechargees_iteration = []  # Bandes téléchargées dans cette itération uniquement
                 for resultat_bande in resultats_bandes:
                     if resultat_bande['bande'] == 'ALL':
                         continue
@@ -2079,8 +2073,23 @@ class CultureIdentificationService:
                     )
                     if bande:
                         bandes_telechargees.append(bande)
+                        bandes_telechargees_iteration.append(bande)
+                
+                # Générer les indices UNIQUEMENT après avoir téléchargé les bandes de cette itération
+                # Utiliser uniquement les bandes téléchargées dans cette itération
+                if bandes_telechargees_iteration:
+                    # Convertir datetime en date si nécessaire
+                    image_date_date = image_date.date() if isinstance(image_date, datetime) else image_date
+                    
+                    # Vérifier que des bandes existent réellement pour cette date dans cette itération
+                    bandes_pour_date = [b for b in bandes_telechargees_iteration 
+                                       if b.date_debut == image_date_date and b.date_fin == image_date_date]
+                    
+                    if bandes_pour_date:
+                        self._generer_indices_pour_date(analyse, image_date_date, image_date_date, resolution)
         
         print(f"Total: {len(bandes_telechargees)} bande(s) téléchargée(s) et référencée(s) dans la DB")
+        
         return bandes_telechargees
     
     def _creer_bande_sentinel(self, analyse, parcelle, resultat_bande, date_debut, date_fin, resolution, metadata_extra=None, geometry=None):
@@ -2123,10 +2132,28 @@ class CultureIdentificationService:
             import os
             from django.core.files import File
             file_path = resultat_bande['file_path']
+            # Convertir en chaîne si c'est un Path object
+            if hasattr(file_path, '__str__'):
+                file_path = str(file_path)
             nom_fichier = os.path.basename(file_path)
             
+            # Calculer le chemin relatif depuis MEDIA_ROOT pour correspondre à la nouvelle structure
+            # Structure : {annee}/{band}/nom_fichier (sans le préfixe bandes_sentinel/ car upload_to l'ajoute)
+            media_root = str(settings.MEDIA_ROOT)
+            if file_path.startswith(media_root):
+                # Extraire le chemin relatif (normalise les séparateurs de chemin)
+                rel_path = os.path.relpath(file_path, media_root).replace(os.sep, '/')
+                # Retirer le préfixe 'bandes_sentinel/' si présent car upload_to l'ajoute déjà
+                if rel_path.startswith('bandes_sentinel/'):
+                    rel_path = rel_path[len('bandes_sentinel/'):]
+            else:
+                # Si le chemin n'est pas dans MEDIA_ROOT, utiliser la structure par défaut
+                annee_bande = date_debut_date.year
+                rel_path = f'{annee_bande}/{nom_bande}/{nom_fichier}'
+            
+            # Sauvegarder avec le chemin relatif complet
             with open(file_path, 'rb') as f:
-                bande.fichier.save(nom_fichier, File(f), save=False)
+                bande.fichier.save(rel_path, File(f), save=False)
             
             # Sauvegarder les métadonnées
             bbox_data = resultat_bande.get('bbox')
@@ -2217,6 +2244,374 @@ class CultureIdentificationService:
                 date_fin = (datetime(annee, mois_fin + 1, 1) - timedelta(days=1)).date()
             periodes.append((date_debut, date_fin))
         return periodes
+    
+    def _charger_bandes_pour_date(self, analyse, date_debut, resolution):
+        """
+        Charge toutes les bandes disponibles pour une date donnée depuis les fichiers
+        Redimensionne les bandes 20m à la taille des bandes 10m pour le calcul des indices
+        
+        Args:
+            analyse: AnalyseCulture
+            date_debut: Date de début
+            resolution: Résolution en mètres (utilisée pour filtrer, mais on charge toutes les résolutions)
+        
+        Returns:
+            Dictionnaire avec les bandes chargées (clés: B02, B03, etc., valeurs: arrays numpy)
+        """
+        from PIL import Image
+        import numpy as np
+        
+        # Charger toutes les bandes pour cette date (toutes résolutions)
+        # Chercher les bandes où la date_debut est dans la plage de dates de la bande
+        # ou où la date_debut de la bande correspond à la date demandée
+        bandes_dict = {}
+        bandes_par_resolution = {}
+        bandes = BandeSentinel.objects.filter(
+            analyse=analyse
+        ).filter(
+            Q(date_debut=date_debut) | 
+            Q(date_debut__lte=date_debut, date_fin__gte=date_debut)
+        ).order_by('resolution', 'nom_bande')
+        
+        # Charger toutes les bandes et les grouper par résolution
+        for bande in bandes:
+            if not bande.fichier:
+                continue
+            
+            try:
+                file_path = bande.fichier.path if hasattr(bande.fichier, 'path') else None
+                if not file_path or not os.path.exists(file_path):
+                    continue
+                
+                # Charger l'image
+                img = Image.open(file_path)
+                if img.mode != 'L':
+                    img = img.convert('L')
+                
+                # Convertir en array numpy
+                # Les fichiers PNG sont normalisés 0-255 avec un gain de 3.0 appliqué
+                # Pour reconvertir en réflectance: diviser par 255 puis par le gain
+                img_array = np.array(img, dtype=np.float32)
+                
+                # Les fichiers PNG sont sauvegardés avec: normalized = clip(reflectance * gain * 255, 0, 255)
+                # Donc: reflectance ≈ normalized / (gain * 255)
+                # Gain utilisé lors de la sauvegarde: 3.0
+                gain = 3.0
+                img_array = img_array / (gain * 255.0)
+                
+                # Clamp entre 0 et 1 pour la réflectance
+                img_array = np.clip(img_array, 0.0, 1.0)
+                
+                # Grouper par résolution
+                if bande.resolution not in bandes_par_resolution:
+                    bandes_par_resolution[bande.resolution] = {}
+                bandes_par_resolution[bande.resolution][bande.nom_bande] = img_array
+                
+            except Exception as e:
+                print(f"⚠️ Erreur lors du chargement de la bande {bande.nom_bande}: {e}")
+                continue
+        
+        # Déterminer la taille de référence (celle des bandes 10m)
+        reference_shape = None
+        if 10 in bandes_par_resolution and bandes_par_resolution[10]:
+            # Prendre la première bande 10m comme référence
+            first_10m_bande = next(iter(bandes_par_resolution[10].values()))
+            reference_shape = first_10m_bande.shape
+            print(f"📐 Taille de référence (10m): {reference_shape}")
+        
+        # Si pas de bande 10m, utiliser la plus grande résolution disponible
+        if reference_shape is None:
+            if bandes_par_resolution:
+                max_res = max(bandes_par_resolution.keys())
+                first_bande = next(iter(bandes_par_resolution[max_res].values()))
+                reference_shape = first_bande.shape
+                print(f"📐 Taille de référence ({max_res}m): {reference_shape}")
+        
+        # Redimensionner toutes les bandes à la taille de référence
+        for res, bandes_res in bandes_par_resolution.items():
+            for nom_bande, img_array in bandes_res.items():
+                if reference_shape and img_array.shape != reference_shape:
+                    # Redimensionner avec interpolation bilinéaire
+                    img_pil = Image.fromarray((img_array * 255).astype(np.uint8), mode='L')
+                    img_pil_resized = img_pil.resize((reference_shape[1], reference_shape[0]), Image.BILINEAR)
+                    img_array_resized = np.array(img_pil_resized, dtype=np.float32) / 255.0
+                    bandes_dict[nom_bande] = img_array_resized
+                    print(f"🔄 Bande {nom_bande} ({res}m) redimensionnée de {img_array.shape} à {reference_shape}")
+                else:
+                    bandes_dict[nom_bande] = img_array
+        
+        return bandes_dict
+    
+    def _sauvegarder_indices_tiff(self, indices, output_path, metadata=None):
+        """
+        Sauvegarde les indices dans un fichier TIFF multi-bandes
+        
+        Args:
+            indices: Dictionnaire avec les indices (clés: noms d'indices, valeurs: arrays numpy)
+            output_path: Chemin du fichier TIFF de sortie
+            metadata: Métadonnées à ajouter au TIFF
+        """
+        import rasterio
+        from rasterio.transform import from_bounds
+        
+        if not indices:
+            print("⚠️ Aucun indice à sauvegarder")
+            return False
+        
+        # Filtrer les indices None et invalides
+        indices_valides = {}
+        for idx_name, idx_array in indices.items():
+            if idx_array is None:
+                continue
+            if not isinstance(idx_array, np.ndarray):
+                continue
+            if len(idx_array.shape) != 2:
+                print(f"⚠️ L'indice {idx_name} a une forme invalide: {idx_array.shape}")
+                continue
+            
+            # Vérifier les valeurs invalides
+            nan_count = np.sum(np.isnan(idx_array))
+            inf_count = np.sum(np.isinf(idx_array))
+            total_pixels = idx_array.size
+            
+            # Si plus de 50% des pixels sont NaN ou inf, ignorer l'indice
+            if (nan_count + inf_count) > (total_pixels * 0.5):
+                print(f"⚠️ L'indice {idx_name} contient trop de valeurs invalides (NaN: {nan_count}, Inf: {inf_count}) - ignoré")
+                continue
+            
+            # Vérifier que l'indice n'est pas entièrement à zéro (sauf si c'est normal pour certains indices)
+            if np.all(idx_array == 0):
+                print(f"⚠️ L'indice {idx_name} est entièrement à zéro - ignoré")
+                continue
+            
+            # Remplacer les NaN et Inf par 0 pour éviter les problèmes dans QGIS
+            idx_array_clean = idx_array.copy()
+            idx_array_clean = np.where(np.isnan(idx_array_clean), 0, idx_array_clean)
+            idx_array_clean = np.where(np.isinf(idx_array_clean), 0, idx_array_clean)
+            
+            indices_valides[idx_name] = idx_array_clean
+        
+        if not indices_valides:
+            print("⚠️ Aucun indice valide à sauvegarder")
+            return False
+        
+        # Trier les indices par nom pour avoir un ordre cohérent
+        indices_names = sorted(indices_valides.keys())
+        
+        # Récupérer les dimensions depuis le premier indice valide
+        first_idx = indices_valides[indices_names[0]]
+        height, width = first_idx.shape
+        
+        # Vérifier que tous les indices ont la même taille
+        indices_finaux = {}
+        for idx_name in indices_names:
+            idx_array = indices_valides[idx_name]
+            if idx_array.shape != (height, width):
+                print(f"⚠️ L'indice {idx_name} a une forme incorrecte: {idx_array.shape}, attendu: {(height, width)} - ignoré")
+                continue
+            indices_finaux[idx_name] = idx_array
+        
+        if not indices_finaux:
+            print("⚠️ Aucun indice avec la bonne taille à sauvegarder")
+            return False
+        
+        # Mettre à jour la liste des noms d'indices avec seulement les valides
+        indices_names = sorted(indices_finaux.keys())
+        
+        print(f"💾 Sauvegarde de {len(indices_names)} indice(s) valide(s) dans le TIFF: {', '.join(indices_names[:10])}{'...' if len(indices_names) > 10 else ''}")
+        
+        # Créer le transform par défaut (sera mis à jour si metadata contient bbox)
+        transform = from_bounds(0, 0, width, height, width, height)
+        
+        # Extraire le bbox depuis les métadonnées si disponible
+        if metadata and 'bbox' in metadata:
+            bbox = metadata['bbox']
+            if bbox and len(bbox) == 4:
+                minx, miny, maxx, maxy = bbox
+                transform = from_bounds(minx, miny, maxx, maxy, width, height)
+        
+        # Créer le répertoire si nécessaire
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        
+        try:
+            with rasterio.open(
+                output_path,
+                'w',
+                driver='GTiff',
+                height=height,
+                width=width,
+                count=len(indices_names),
+                dtype=rasterio.float32,
+                crs='EPSG:4326',
+                transform=transform,
+                compress='lzw'
+            ) as dst:
+                for idx, idx_name in enumerate(indices_names):
+                    idx_array = indices_finaux[idx_name]
+                    
+                    # Limiter les valeurs extrêmes pour éviter les problèmes dans QGIS
+                    # Remplacer les valeurs infinies et très extrêmes
+                    idx_array_clean = idx_array.copy()
+                    idx_array_clean = np.where(np.isinf(idx_array_clean), 0, idx_array_clean)
+                    
+                    # Limiter les valeurs à une plage raisonnable pour éviter les problèmes d'affichage
+                    # Pour la plupart des indices, une plage de -1000 à 1000 devrait suffire
+                    # Sauf pour S2REP qui peut avoir des valeurs plus élevées
+                    if idx_name == 'S2REP':
+                        idx_array_clean = np.clip(idx_array_clean, 0, 2000)
+                    else:
+                        idx_array_clean = np.clip(idx_array_clean, -1000, 1000)
+                    
+                    dst.write(idx_array_clean.astype(np.float32), idx + 1)
+                    dst.set_band_description(idx + 1, idx_name)
+                    print(f"  ✅ Bande {idx + 1}/{len(indices_names)}: {idx_name} (shape: {idx_array_clean.shape}, range: [{idx_array_clean.min():.2f}, {idx_array_clean.max():.2f}])")
+            
+            print(f"✅ TIFF sauvegardé avec {len(indices_names)} bande(s) d'indices")
+            return True
+            
+        except Exception as e:
+            print(f"⚠️ Erreur lors de la sauvegarde des indices en TIFF: {e}")
+            import traceback
+            traceback.print_exc()
+            return False
+    
+    def _generer_indices_pour_date(self, analyse, date_debut, date_fin, resolution):
+        """
+        Génère tous les indices phénologiques et agronomiques pour une date donnée
+        
+        Args:
+            analyse: AnalyseCulture
+            date_debut: Date de début
+            date_fin: Date de fin
+            resolution: Résolution en mètres
+        
+        Returns:
+            IndiceSentinel créé ou None en cas d'erreur
+        """
+        try:
+            from ml.utils.agronomic_indices import calculate_all_indices
+            
+            # Vérifier si les indices existent déjà
+            indice_existant = IndiceSentinel.objects.filter(
+                analyse=analyse,
+                date_debut=date_debut,
+                date_fin=date_fin,
+                resolution=resolution
+            ).first()
+            
+            if indice_existant and indice_existant.fichier:
+                # Les indices existent déjà
+                return indice_existant
+            
+            # Charger les bandes pour cette période (date_debut à date_fin)
+            # On peut utiliser date_debut pour chercher les bandes qui couvrent cette période
+            bandes_dict = self._charger_bandes_pour_date(analyse, date_debut, resolution)
+            
+            if len(bandes_dict) < 2:
+                print(f"⚠️ Pas assez de bandes pour calculer les indices (date: {date_debut}, bandes: {len(bandes_dict)})")
+                return None
+            
+            # Calculer tous les indices
+            print(f"🔢 Calcul des indices pour la date {date_debut}...")
+            indices = calculate_all_indices(bandes_dict)
+            
+            if not indices:
+                print(f"⚠️ Aucun indice calculé pour la date {date_debut}")
+                return None
+            
+            print(f"✅ {len(indices)} indice(s) calculé(s): {', '.join(sorted(indices.keys())[:10])}{'...' if len(indices) > 10 else ''}")
+            
+            # Préparer le chemin de sauvegarde
+            # Nouvelle structure : indices_sentinel/{annee}/
+            save_dir = os.path.join(settings.MEDIA_ROOT, 'indices_sentinel', str(analyse.annee))
+            os.makedirs(save_dir, exist_ok=True)
+            
+            filename = f"indices_{resolution}m_{date_debut}_{date_fin}.tif"
+            output_path = os.path.join(save_dir, filename)
+            
+            # Récupérer les métadonnées depuis une bande existante
+            bande_exemple = BandeSentinel.objects.filter(
+                analyse=analyse,
+                date_debut=date_debut,
+                resolution=resolution
+            ).first()
+            
+            metadata = {}
+            if bande_exemple and bande_exemple.metadata:
+                metadata = bande_exemple.metadata.copy()
+            
+            # Ajouter la liste des indices dans les métadonnées
+            metadata['indices'] = sorted(indices.keys())
+            metadata['nombre_indices'] = len(indices)
+            
+            # Sauvegarder les indices en TIFF
+            if not self._sauvegarder_indices_tiff(indices, output_path, metadata):
+                print(f"⚠️ Échec de la sauvegarde des indices pour la date {date_debut}")
+                return None
+            
+            # Créer ou mettre à jour l'enregistrement IndiceSentinel
+            indice_sentinel, created = IndiceSentinel.objects.get_or_create(
+                analyse=analyse,
+                date_debut=date_debut,
+                date_fin=date_fin,
+                resolution=resolution,
+                defaults={'metadata': metadata}
+            )
+            
+            # Sauvegarder le fichier dans le modèle
+            from django.core.files import File
+            # Calculer le chemin relatif depuis MEDIA_ROOT pour correspondre à la nouvelle structure
+            # Structure : {annee}/nom_fichier (sans le préfixe indices_sentinel/ car upload_to l'ajoute)
+            # Convertir en chaîne si c'est un Path object
+            output_path_str = str(output_path)
+            media_root = str(settings.MEDIA_ROOT)
+            if output_path_str.startswith(media_root):
+                rel_path = os.path.relpath(output_path_str, media_root).replace(os.sep, '/')
+                # Retirer le préfixe 'indices_sentinel/' si présent car upload_to l'ajoute déjà
+                if rel_path.startswith('indices_sentinel/'):
+                    rel_path = rel_path[len('indices_sentinel/'):]
+            else:
+                rel_path = f'{analyse.annee}/{filename}'
+            
+            with open(output_path_str, 'rb') as f:
+                indice_sentinel.fichier.save(rel_path, File(f), save=False)
+            
+            indice_sentinel.metadata = metadata
+            indice_sentinel.save()
+            
+            print(f"✅ Indices sauvegardés: {filename}")
+            return indice_sentinel
+            
+        except Exception as e:
+            print(f"⚠️ Erreur lors de la génération des indices pour la date {date_debut}: {e}")
+            import traceback
+            traceback.print_exc()
+            return None
+    
+    def _generer_indices_pour_analyse(self, analyse):
+        """
+        Génère tous les indices phénologiques et agronomiques pour toutes les dates d'une analyse
+        
+        Args:
+            analyse: AnalyseCulture
+        """
+        # Récupérer toutes les dates uniques avec des bandes
+        bandes = BandeSentinel.objects.filter(analyse=analyse).values('date_debut', 'date_fin', 'resolution').distinct()
+        
+        if not bandes:
+            print(f"⚠️ Aucune bande trouvée pour l'analyse {analyse.id}")
+            return
+        
+        print(f"🔢 Génération des indices pour {len(bandes)} date(s)...")
+        
+        for bande_info in bandes:
+            date_debut = bande_info['date_debut']
+            date_fin = bande_info['date_fin']
+            resolution = bande_info['resolution']
+            
+            self._generer_indices_pour_date(analyse, date_debut, date_fin, resolution)
+        
+        print(f"✅ Génération des indices terminée pour l'analyse {analyse.id}")
 
     def _calculer_ndvi(self, sentinel_data):
         """Calcule l'indice NDVI moyen à partir des données Sentinel"""

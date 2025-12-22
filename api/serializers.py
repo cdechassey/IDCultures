@@ -43,24 +43,19 @@ class AnalyseCultureSerializer(serializers.ModelSerializer):
             fichier_url = None
             if b.fichier:
                 if request:
-                    url = b.fichier.url
-                    if not url.startswith('/') and not url.startswith('http'):
-                        url = '/' + url
-                    fichier_url = request.build_absolute_uri(url)
+                    fichier_url = request.build_absolute_uri(b.fichier.url)
                 else:
-                    url = b.fichier.url
-                    if not url.startswith('/'):
-                        url = '/' + url
-                    fichier_url = url
+                    fichier_url = b.fichier.url
             
             result.append({
                 'id': b.id,
                 'nom_bande': b.nom_bande,
                 'date_debut': b.date_debut.isoformat() if b.date_debut else None,
                 'date_fin': b.date_fin.isoformat() if b.date_fin else None,
-                'fichier_url': fichier_url,
                 'metadata': b.metadata,
                 'resolution': b.resolution,
+                'fichier': fichier_url,
+                'fichier_path': b.fichier.name if b.fichier else None,
                 'created_at': b.created_at.isoformat() if b.created_at else None
             })
         return result
@@ -93,28 +88,24 @@ class ZoneAnalyseSerializer(serializers.ModelSerializer):
             # Récupérer les bandes pour cette analyse
             bandes = a.bandes.all()
             bandes_data = []
+            request = self.context.get('request')
             for b in bandes:
                 fichier_url = None
                 if b.fichier:
                     if request:
-                        url = b.fichier.url
-                        if not url.startswith('/') and not url.startswith('http'):
-                            url = '/' + url
-                        fichier_url = request.build_absolute_uri(url)
+                        fichier_url = request.build_absolute_uri(b.fichier.url)
                     else:
-                        url = b.fichier.url
-                        if not url.startswith('/'):
-                            url = '/' + url
-                        fichier_url = url
+                        fichier_url = b.fichier.url
                 
                 bandes_data.append({
                     'id': b.id,
                     'nom_bande': b.nom_bande,
                     'date_debut': b.date_debut.isoformat() if b.date_debut else None,
                     'date_fin': b.date_fin.isoformat() if b.date_fin else None,
-                    'fichier_url': fichier_url,
                     'metadata': b.metadata,
                     'resolution': b.resolution,
+                    'fichier': fichier_url,
+                    'fichier_path': b.fichier.name if b.fichier else None,
                     'created_at': b.created_at.isoformat() if b.created_at else None
                 })
             
@@ -139,28 +130,10 @@ class ZoneAnalyseSerializer(serializers.ModelSerializer):
 
 class BandeSentinelSerializer(serializers.ModelSerializer):
     analyse = AnalyseCultureSerializer(read_only=True)
-    fichier_url = serializers.SerializerMethodField()
 
     class Meta:
         model = BandeSentinel
         fields = '__all__'
-
-    def get_fichier_url(self, obj):
-        if obj.fichier:
-            request = self.context.get('request')
-            if request:
-                # S'assurer que l'URL est absolue et correctement formatée
-                url = obj.fichier.url
-                # Ajouter le slash initial si nécessaire
-                if not url.startswith('/') and not url.startswith('http'):
-                    url = '/' + url
-                return request.build_absolute_uri(url)
-            # En fallback, construire une URL relative
-            url = obj.fichier.url
-            if not url.startswith('/'):
-                url = '/' + url
-            return url
-        return None
 
 
 class ZoneAnalyseCreateSerializer(serializers.ModelSerializer):

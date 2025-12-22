@@ -99,6 +99,38 @@ def supprimer_fichier_bande(sender, instance, **kwargs):
         instance.fichier.delete(save=False)
 
 
+class IndiceSentinel(models.Model):
+    """Indices phénologiques et agronomiques calculés à partir des bandes Sentinel"""
+    analyse = models.ForeignKey(AnalyseCulture, on_delete=models.CASCADE, related_name='indices')
+    
+    date_debut = models.DateField()
+    date_fin = models.DateField()
+    resolution = models.IntegerField(default=10, help_text="Résolution en mètres")
+    
+    # Fichier TIFF multi-bandes contenant tous les indices calculés
+    fichier = models.FileField(upload_to='indices_sentinel/', null=True, blank=True)
+    metadata = models.JSONField(default=dict, blank=True, help_text="Métadonnées des indices (liste des indices, statistiques, etc.)")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'indices_sentinel'
+        unique_together = [['analyse', 'date_debut', 'date_fin', 'resolution']]
+        ordering = ['-date_debut']
+
+    def __str__(self):
+        return f"Indices - Analyse {self.analyse.id} - {self.date_debut} à {self.date_fin} ({self.resolution}m)"
+
+
+# Nettoyage des fichiers sur disque quand un indice est supprimé
+@receiver(post_delete, sender=IndiceSentinel)
+def supprimer_fichier_indice(sender, instance, **kwargs):
+    """
+    Supprime le fichier associé dans le stockage lorsque l'enregistrement est supprimé.
+    """
+    if instance.fichier:
+        instance.fichier.delete(save=False)
+
+
 def current_year():
     """Return the current year for defaults."""
     return timezone.now().year

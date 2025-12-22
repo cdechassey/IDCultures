@@ -1,0 +1,20 @@
+FROM node:18-alpine
+
+WORKDIR /app
+
+# Copier les manifests et installer les dépendances
+COPY package*.json ./
+RUN npm install
+
+# Copier le reste du code
+COPY . .
+
+# Exposer le port du serveur de développement
+EXPOSE 3000
+
+# Les variables d'environnement sont passées via docker-compose.yml
+# Vite les lira automatiquement au démarrage du serveur dev
+
+# Lancer le serveur de développement avec HMR
+CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+

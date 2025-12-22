@@ -52,19 +52,10 @@ docker-compose exec web python manage.py createsuperuser
 Le projet est configuré avec le rechargement automatique (HMR) :
 
 - **Backend** : Django StatReloader recharge automatiquement le code Python lors des modifications
-- **Frontend** : django-browser-reload recharge automatiquement le navigateur lors des modifications des templates, fichiers statiques ou code Python
 
-Les modifications sont détectées automatiquement et le navigateur se recharge sans intervention manuelle.
+Les modifications sont détectées automatiquement et le serveur se recharge sans intervention manuelle.
 
 ## Utilisation
-
-### Interface Web
-
-1. Ouvrir http://localhost:8000
-2. Dessiner une zone sur la carte en utilisant l'outil de dessin (rectangle ou polygone)
-3. Optionnellement, donner un nom à la zone
-4. Cliquer sur "Enregistrer la zone" pour sauvegarder
-5. Cliquer sur "Analyser la zone" pour lancer l'analyse sur les années calculées à partir de l'année de référence définie dans l'admin (par défaut les dernières années disponibles)
 
 ### API
 
@@ -119,8 +110,6 @@ IDCultures/
 │   ├── serializers.py  # Serializers DRF
 │   └── services.py     # Services (Sentinel Hub, identification)
 ├── config/             # Configuration Django
-├── templates/          # Templates HTML
-├── static/             # Fichiers statiques
 ├── docker-compose.yml  # Configuration Docker
 ├── Dockerfile          # Image Docker Django
 └── requirements.txt    # Dépendances Python

@@ -8,12 +8,14 @@ from typing import Dict, List, Optional
 from transformers import AutoImageProcessor
 from PIL import Image
 import os
+import rasterio
 
 
 class SentinelDataset(Dataset):
     """
     Dataset PyTorch pour les données Sentinel-2 multi-temporelles
     Compatible avec les trainers Hugging Face
+    Supporte les bandes brutes ET les indices
     """
     
     def __init__(
@@ -23,11 +25,14 @@ class SentinelDataset(Dataset):
         label_to_idx: Dict[str, int],
         transform: Optional[callable] = None,
         max_timesteps: Optional[int] = None,
+        use_indices: bool = True,
+        indices_list: Optional[List[str]] = None,
     ):
         """
         Args:
             parcelles_data: Liste de dictionnaires avec:
                 - 'bandes': dict avec clés 'B02', 'B03', etc. et valeurs = chemins fichiers
+                - 'indices': dict avec clés = dates et valeurs = chemins fichiers TIFF indices
                 - 'dates': liste de dates correspondantes
                 - 'label': code_culture ou libelle_culture
                 - 'parcelle_id': identifiant de la parcelle
@@ -35,12 +40,19 @@ class SentinelDataset(Dataset):
             label_to_idx: Mapping label -> index
             transform: Transformations à appliquer (augmentation)
             max_timesteps: Nombre maximum de timesteps à utiliser (None = tous)
+            use_indices: Si True, charge aussi les indices en plus des bandes
+            indices_list: Liste des noms d'indices à utiliser (None = tous ceux disponibles)
         """
         self.parcelles_data = parcelles_data
         self.num_classes = num_classes
         self.label_to_idx = label_to_idx
         self.transform = transform
         self.max_timesteps = max_timesteps
+        self.use_indices = use_indices
+        self.indices_list = indices_list
+        # Ordre des bandes brutes (10 bandes)
+        self.band_names = ['B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'B08', 'B08A', 'B11', 'B12']
+        self.num_bands = len(self.band_names)
         
     def __len__(self):
         return len(self.parcelles_data)
@@ -217,4 +229,65 @@ class SentinelDatasetFromDB(Dataset):
         )
         
         return temp_dataset[0]
+
+
+def load_tiff_multiband(file_path: str, target_size: Optional[tuple] = None) -> Optional[Dict[str, np.ndarray]]:
+    """
+    Charge un fichier TIFF multi-bandes et retourne un dictionnaire avec les bandes
+    
+    Args:
+        file_path: Chemin vers le fichier TIFF
+        target_size: Taille cible (height, width) pour redimensionner les bandes. Si None, garde la taille originale.
+    
+    Returns:
+        Dictionnaire avec les noms des bandes comme clés et les arrays numpy comme valeurs
+    """
+    if not os.path.exists(file_path):
+        print(f"⚠️ Fichier TIFF non trouvé: {file_path}")
+        return None
+    
+    try:
+        with rasterio.open(file_path) as src:
+            bands_dict = {}
+            
+            for idx in range(1, src.count + 1):
+                # Lire la bande
+                band_data = src.read(idx)
+                
+                # Si c'est une image multi-bandes, prendre la première dimension
+                if len(band_data.shape) == 3:
+                    band_data = band_data[0]
+                
+                # Récupérer le nom de la bande depuis la description
+                band_name = src.descriptions[idx - 1] if src.descriptions else f"band_{idx}"
+                
+                # Si pas de description, essayer de deviner depuis le nom du fichier ou utiliser un nom par défaut
+                if not band_name or band_name == '':
+                    band_name = f"band_{idx}"
+                
+                # Redimensionner si nécessaire
+                if target_size:
+                    from PIL import Image
+                    height, width = target_size
+                    if band_data.shape != (height, width):
+                        # Convertir en PIL Image pour le redimensionnement
+                        # Normaliser d'abord entre 0-255 si nécessaire
+                        if band_data.max() <= 1.0:
+                            band_data_uint8 = (band_data * 255).astype(np.uint8)
+                        else:
+                            band_data_uint8 = np.clip(band_data, 0, 255).astype(np.uint8)
+                        
+                        img = Image.fromarray(band_data_uint8, mode='L')
+                        img = img.resize((width, height), Image.BILINEAR)
+                        band_data = np.array(img, dtype=np.float32) / 255.0
+                
+                bands_dict[band_name] = band_data.astype(np.float32)
+            
+            return bands_dict
+            
+    except Exception as e:
+        print(f"⚠️ Erreur lors du chargement du TIFF {file_path}: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
 

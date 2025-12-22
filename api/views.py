@@ -2,15 +2,14 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.contrib.gis.geos import GEOSGeometry
-from django.views.generic import TemplateView
 from django.db.models import Count, Q
+from django.conf import settings
 from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel
 from .serializers import (
     TelepacParcelleSerializer,
     ZoneAnalyseSerializer,
     ZoneAnalyseCreateSerializer,
-    AnalyseCultureSerializer,
-    BandeSentinelSerializer
+    AnalyseCultureSerializer
 )
 from .services import SentinelHubService, CultureIdentificationService, TelepacService
 from .tasks import (
@@ -362,20 +361,6 @@ class AnalyseCultureViewSet(viewsets.ReadOnlyModelViewSet):
         
         return queryset
 
-    @action(detail=True, methods=['get'])
-    def bandes(self, request, pk=None):
-        """Récupère toutes les bandes Sentinel Hub pour cette analyse"""
-        analyse = self.get_object()
-        bandes = analyse.bandes.all()
-        
-        serializer = BandeSentinelSerializer(bandes, many=True, context={'request': request})
-        
-        return Response({
-            'analyse': AnalyseCultureSerializer(analyse, context={'request': request}).data,
-            'bandes': serializer.data,
-            'total': len(serializer.data)
-        }, status=status.HTTP_200_OK)
-    
     @action(detail=True, methods=['post'])
     def predire_ml(self, request, pk=None):
         """Prédit la culture d'une analyse en utilisant le modèle ML"""
@@ -561,12 +546,9 @@ class AnalyseCultureViewSet(viewsets.ReadOnlyModelViewSet):
                 service = CultureIdentificationService()
                 bandes = service.telecharger_bandes_analyse(analyse, resolution=resolution)
                 
-                serializer = BandeSentinelSerializer(bandes, many=True, context={'request': request})
-                
                 return Response({
                     'analyse': AnalyseCultureSerializer(analyse, context={'request': request}).data,
-                    'bandes': serializer.data,
-                    'total': len(serializer.data),
+                    'total_bandes': len(bandes),
                     'async': False
                 }, status=status.HTTP_200_OK)
         except Exception as e:
@@ -574,23 +556,6 @@ class AnalyseCultureViewSet(viewsets.ReadOnlyModelViewSet):
                 {'error': str(e)},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-
-
-class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = BandeSentinel.objects.all()
-    serializer_class = BandeSentinelSerializer
-
-    def get_queryset(self):
-        queryset = super().get_queryset()
-        analyse_id = self.request.query_params.get('analyse')
-        nom_bande = self.request.query_params.get('nom_bande')
-        
-        if analyse_id:
-            queryset = queryset.filter(analyse_id=analyse_id)
-        if nom_bande:
-            queryset = queryset.filter(nom_bande=nom_bande)
-        
-        return queryset
 
 
 class TaskStatusViewSet(viewsets.ViewSet):
@@ -638,15 +603,90 @@ class TaskStatusViewSet(viewsets.ViewSet):
                 {'error': f'Erreur lors de la récupération du statut: {str(e)}'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+
+
+class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
+    """ViewSet pour servir les bandes Sentinel comme images"""
+    from .models import BandeSentinel
+    queryset = BandeSentinel.objects.all()
+    
+    @action(detail=True, methods=['get'])
+    def image(self, request, pk=None):
+        """Retourne l'image de la bande en PNG avec les métadonnées pour Mapbox"""
+        from django.http import HttpResponse
+        from PIL import Image
+        import io
+        import os
         
-
-class HomeView(TemplateView):
-    """Page d'accueil avec configuration dynamique des années."""
-
-    template_name = 'index.html'
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['annee_reference'] = get_reference_year()
-        context['annees_defaut'] = get_years_window()
-        return context
+        bande = self.get_object()
+        
+        if not bande.fichier:
+            return Response(
+                {'error': 'Aucun fichier associé à cette bande'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        try:
+            # Obtenir le chemin du fichier
+            file_path = bande.fichier.path if hasattr(bande.fichier, 'path') else None
+            if not file_path:
+                file_path = os.path.join(settings.MEDIA_ROOT, str(bande.fichier))
+            
+            if not os.path.exists(file_path):
+                return Response(
+                    {'error': f'Fichier introuvable: {file_path}'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+            
+            # Ouvrir l'image TIFF
+            img = Image.open(file_path)
+            
+            # Convertir en RGB si nécessaire (pour les bandes en niveaux de gris)
+            if img.mode == 'L':
+                img = img.convert('RGB')
+            elif img.mode not in ('RGB', 'RGBA'):
+                img = img.convert('RGB')
+            
+            # Convertir en PNG en mémoire
+            img_io = io.BytesIO()
+            img.save(img_io, format='PNG')
+            img_io.seek(0)
+            
+            # Récupérer les métadonnées (bbox)
+            metadata = bande.metadata or {}
+            bbox = metadata.get('bbox', [])
+            
+            # Retourner l'image avec les métadonnées
+            response = HttpResponse(img_io.getvalue(), content_type='image/png')
+            response['Content-Disposition'] = f'inline; filename="bande_{bande.id}.png"'
+            
+            # Ajouter les métadonnées dans les headers
+            if bbox and len(bbox) == 4:
+                response['X-Bbox'] = ','.join(map(str, bbox))
+            
+            return response
+            
+        except Exception as e:
+            return Response(
+                {'error': f'Erreur lors du chargement de l\'image: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    @action(detail=True, methods=['get'])
+    def metadata(self, request, pk=None):
+        """Retourne les métadonnées de la bande (bbox, dimensions, etc.)"""
+        bande = self.get_object()
+        
+        metadata = bande.metadata or {}
+        bbox = metadata.get('bbox', [])
+        
+        return Response({
+            'id': bande.id,
+            'nom_bande': bande.nom_bande,
+            'date_debut': bande.date_debut.isoformat() if bande.date_debut else None,
+            'date_fin': bande.date_fin.isoformat() if bande.date_fin else None,
+            'resolution': bande.resolution,
+            'bbox': bbox,
+            'metadata': metadata,
+            'image_url': request.build_absolute_uri(f'/api/bandes/{bande.id}/image/') if bande.fichier else None
+        })

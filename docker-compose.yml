@@ -78,6 +78,25 @@ services:
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
       - CELERY_WORKERS=${CELERY_WORKERS:-8}
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+      args:
+        VITE_MAPBOX_TOKEN: ${VITE_MAPBOX_TOKEN:-}
+    container_name: idcultures_frontend
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules  # Éviter que node_modules local écrase celui du conteneur
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_MAPBOX_TOKEN=${VITE_MAPBOX_TOKEN:-}
+      - DOCKER_ENV=true
+    depends_on:
+      web:
+        condition: service_started
+
 volumes:
   postgres_data:
   redis_data:

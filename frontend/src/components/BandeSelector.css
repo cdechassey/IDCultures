@@ -1,0 +1,82 @@
+.bande-selector {
+  position: fixed !important;
+  bottom: calc(40vh + 80px) !important; /* Au-dessus du sélecteur de date */
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  background: white !important;
+  padding: 10px 16px;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.4) !important;
+  z-index: 10001 !important; /* Au-dessus du sélecteur de date (10000) */
+  border: 3px solid #10b981 !important; /* Vert pour différencier de la date */
+  min-width: 350px;
+  visibility: visible !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+.bande-display {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #f0fdf4; /* Vert clair */
+  border-radius: 4px;
+  cursor: default;
+  min-width: 250px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.bande-label {
+  font-size: 12px;
+  color: #666;
+  font-weight: 500;
+}
+
+.bande-value {
+  font-size: 16px;
+  font-weight: 700;
+  color: #059669; /* Vert foncé */
+  font-family: monospace;
+}
+
+.bande-description {
+  font-size: 11px;
+  color: #666;
+  font-style: italic;
+}
+
+.bande-count {
+  font-size: 11px;
+  color: #999;
+}
+
+.nav-btn {
+  background: #10b981; /* Vert */
+  color: white;
+  border: none;
+  border-radius: 4px;
+  width: 36px;
+  height: 36px;
+  cursor: pointer;
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s;
+}
+
+.nav-btn:hover:not(:disabled) {
+  background: #059669;
+  transform: scale(1.05);
+}
+
+.nav-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
