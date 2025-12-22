@@ -18,6 +18,14 @@ function App() {
     loadData()
   }, [])
 
+  // Sélectionner la dernière zone par défaut
+  useEffect(() => {
+    if (zones.length > 0 && !selectedZone) {
+      const lastZone = zones[zones.length - 1]
+      setSelectedZone(lastZone)
+    }
+  }, [zones, selectedZone])
+
   const loadData = async () => {
     setLoading(true)
     setError(null)

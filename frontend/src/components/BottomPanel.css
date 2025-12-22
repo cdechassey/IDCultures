@@ -50,6 +50,16 @@
   align-items: flex-start;
 }
 
+.zones-container:has(.zone-card.selected) {
+  flex-wrap: nowrap;
+}
+
+.zones-container:has(.zone-card.selected) .zone-card:not(.selected) {
+  flex: 0 0 auto;
+  min-width: 200px;
+  max-width: 250px;
+}
+
 .empty-message {
   padding: 24px;
   text-align: center;
@@ -67,6 +77,16 @@
   max-width: 400px;
   cursor: pointer;
   transition: all 0.2s;
+  flex: 0 0 auto;
+}
+
+.zone-card.selected {
+  border-color: #007bff;
+  background: #e7f3ff;
+  min-width: 0;
+  max-width: none;
+  flex: 1 1 100%;
+  width: 100%;
 }
 
 .zone-card:hover {
@@ -74,10 +94,6 @@
   box-shadow: 0 2px 8px rgba(0,0,0,0.1);
 }
 
-.zone-card.selected {
-  border-color: #007bff;
-  background: #e7f3ff;
-}
 
 .zone-card-header {
   display: flex;

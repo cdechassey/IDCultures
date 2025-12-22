@@ -23,6 +23,7 @@ except:
 
 from ml.models.huggingface.time_series_transformer import TimeSeriesTransformer
 from ml.models.huggingface.vit_temporal import TemporalViT
+from ml.data.dataset_hf import load_tiff_multiband
 
 
 class CulturePredictionService:
@@ -62,6 +63,23 @@ class CulturePredictionService:
         self.idx_to_label = {int(v): k for k, v in self.label_to_idx.items()}
         self.num_classes = len(self.label_to_idx)
         
+        # Charger les métadonnées du modèle si disponibles
+        metadata_path = self.model_path / "model_metadata.json"
+        if metadata_path.exists():
+            with open(metadata_path, 'r') as f:
+                self.model_metadata = json.load(f)
+            self.num_channels = self.model_metadata.get('num_channels', 10)
+            self.use_indices = self.model_metadata.get('use_indices', False)
+            self.indices_list = self.model_metadata.get('indices_list', None)
+            self.max_timesteps = self.model_metadata.get('max_timesteps', 12)
+        else:
+            # Valeurs par défaut pour compatibilité avec anciens modèles
+            self.model_metadata = None
+            self.num_channels = 10
+            self.use_indices = False
+            self.indices_list = None
+            self.max_timesteps = 12
+        
         # Charger le modèle
         self.model = self._load_model()
         self.model.eval()
@@ -69,26 +87,26 @@ class CulturePredictionService:
         
         print(f"✅ Modèle chargé depuis {model_path}")
         print(f"   Classes: {self.num_classes}")
+        print(f"   Canaux: {self.num_channels} ({10} bandes + {self.num_channels - 10} indices)")
         print(f"   Device: {self.device}")
     
     def _load_model(self) -> torch.nn.Module:
         """Charge le modèle depuis le disque"""
-        # Déterminer les paramètres du modèle depuis la config ou les valeurs par défaut
-        # On utilise les valeurs par défaut du modèle
-        num_bands = 10  # B02, B03, B04, B05, B06, B07, B08, B08A, B11, B12
-        num_timesteps = 12  # Valeur par défaut
+        # Utiliser les métadonnées du modèle si disponibles
+        num_channels = self.num_channels
+        num_timesteps = self.max_timesteps
         
         if self.model_type == "transformer":
             model = TimeSeriesTransformer(
                 num_classes=self.num_classes,
-                num_bands=num_bands,
+                num_bands=num_channels,  # Le modèle utilise num_bands mais accepte bandes+indices
                 num_timesteps=num_timesteps,
                 use_correlation=True,
             )
         elif self.model_type == "vit":
             model = TemporalViT(
                 num_classes=self.num_classes,
-                num_bands=num_bands,
+                num_bands=num_channels,  # Le modèle utilise num_bands mais accepte bandes+indices
                 num_timesteps=num_timesteps,
                 use_pretrained=True,
             )
@@ -120,23 +138,30 @@ class CulturePredictionService:
     def prepare_bandes_data(
         self,
         bandes_data: list,
-        max_timesteps: int = 12,
+        indices_data: Optional[list] = None,
+        max_timesteps: Optional[int] = None,
         target_size: Tuple[int, int] = (224, 224),
     ) -> torch.Tensor:
         """
-        Prépare les données de bandes pour la prédiction
+        Prépare les données de bandes et indices pour la prédiction
         
         Args:
             bandes_data: Liste de dictionnaires avec:
                 - 'nom_bande': str (B02, B03, etc.)
                 - 'date_debut': date
                 - 'fichier_path': str (chemin vers le fichier)
-            max_timesteps: Nombre maximum de timesteps
+            indices_data: Liste de dictionnaires avec:
+                - 'date_debut': date
+                - 'fichier_path': str (chemin vers le fichier TIFF indices)
+            max_timesteps: Nombre maximum de timesteps (None = utiliser self.max_timesteps)
             target_size: Taille cible des images (H, W)
         
         Returns:
-            Tensor de shape (1, max_timesteps, num_bands, H, W)
+            Tensor de shape (1, max_timesteps, num_channels, H, W)
         """
+        if max_timesteps is None:
+            max_timesteps = self.max_timesteps
+        
         # Grouper par date
         bandes_by_date = {}
         for bande in bandes_data:
@@ -148,6 +173,15 @@ class CulturePredictionService:
             if file_path and os.path.exists(file_path):
                 bandes_by_date[date_key][bande['nom_bande']] = file_path
         
+        # Grouper les indices par date (facultatifs)
+        indices_by_date = {}
+        if self.use_indices and indices_data:
+            for indice in indices_data:
+                date_key = str(indice['date_debut'])
+                file_path = indice.get('fichier_path')
+                if file_path and os.path.exists(file_path):
+                    indices_by_date[date_key] = file_path
+        
         # Trier les dates
         dates = sorted(bandes_by_date.keys())[:max_timesteps]
         
@@ -156,7 +190,9 @@ class CulturePredictionService:
         band_names = ['B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'B08', 'B08A', 'B11', 'B12']
         
         for date_key in dates:
-            timestep_bandes = []
+            channels_list = []
+            
+            # Charger les bandes brutes
             for band_name in band_names:
                 band_path = bandes_by_date[date_key].get(band_name)
                 if band_path and os.path.exists(band_path):
@@ -167,49 +203,115 @@ class CulturePredictionService:
                         if img.size != target_size:
                             img = img.resize(target_size, Image.Resampling.BILINEAR)
                         img_array = np.array(img, dtype=np.float32) / 255.0
-                        timestep_bandes.append(img_array)
+                        channels_list.append(img_array)
                     except Exception as e:
                         print(f"⚠️ Erreur chargement bande {band_name} ({date_key}): {e}")
-                        timestep_bandes.append(np.zeros(target_size, dtype=np.float32))
+                        channels_list.append(np.zeros(target_size, dtype=np.float32))
                 else:
                     # Remplir avec des zéros
-                    timestep_bandes.append(np.zeros(target_size, dtype=np.float32))
+                    channels_list.append(np.zeros(target_size, dtype=np.float32))
             
-            # Stacker les bandes: (num_bands, H, W)
-            timestep_array = np.stack(timestep_bandes, axis=0)
+            # Charger les indices si le modèle les attend (même si non fournis, on remplit avec des zéros)
+            if self.use_indices:
+                indices_path = indices_by_date.get(date_key)
+                indices_dict = None
+                
+                if indices_path and os.path.exists(indices_path):
+                    try:
+                        indices_dict = load_tiff_multiband(indices_path, target_size=target_size)
+                    except Exception as e:
+                        print(f"⚠️ Erreur chargement indices ({date_key}): {e}")
+                        indices_dict = None
+                
+                # Si on a une liste d'indices spécifiée, utiliser cet ordre
+                if self.indices_list:
+                    for idx_name in self.indices_list:
+                        if indices_dict and idx_name in indices_dict:
+                            channels_list.append(indices_dict[idx_name])
+                        else:
+                            # Remplir avec des zéros si l'indice n'est pas disponible
+                            channels_list.append(np.zeros(target_size, dtype=np.float32))
+                elif indices_dict:
+                    # Ordre alphabétique si pas de liste spécifiée
+                    sorted_indices_names = sorted(indices_dict.keys())
+                    for idx_name in sorted_indices_names:
+                        channels_list.append(indices_dict[idx_name])
+                else:
+                    # Si aucun indice disponible et pas de liste spécifiée, 
+                    # on doit quand même avoir le bon nombre de canaux
+                    # On utilise le nombre attendu depuis les métadonnées
+                    num_indices_expected = self.num_channels - 10  # 10 bandes brutes
+                    if num_indices_expected > 0:
+                        print(f"⚠️ Indices non disponibles pour {date_key}, remplissage avec des zéros ({num_indices_expected} indices)")
+                        for _ in range(num_indices_expected):
+                            channels_list.append(np.zeros(target_size, dtype=np.float32))
+            
+            # Vérifier que le nombre de canaux correspond à ce que le modèle attend
+            num_channels_actual = len(channels_list)
+            if num_channels_actual != self.num_channels:
+                print(f"⚠️ Nombre de canaux incorrect pour {date_key}: {num_channels_actual} au lieu de {self.num_channels}")
+                # Ajuster en ajoutant ou retirant des canaux
+                if num_channels_actual < self.num_channels:
+                    # Ajouter des canaux de zéros
+                    for _ in range(self.num_channels - num_channels_actual):
+                        channels_list.append(np.zeros(target_size, dtype=np.float32))
+                else:
+                    # Retirer les canaux en trop (ne devrait pas arriver)
+                    channels_list = channels_list[:self.num_channels]
+            
+            # Stacker les canaux: (num_channels, H, W)
+            timestep_array = np.stack(channels_list, axis=0)
             timesteps_list.append(timestep_array)
         
         # Si aucun timestep, créer un array vide
         if not timesteps_list:
-            timesteps_list.append(np.zeros((len(band_names), *target_size), dtype=np.float32))
+            num_channels = self.num_channels
+            timesteps_list.append(np.zeros((num_channels, *target_size), dtype=np.float32))
         
-        # Stacker tous les timesteps: (T, num_bands, H, W)
-        temporal_bandes = np.stack(timesteps_list, axis=0)
+        # Stacker tous les timesteps: (T, num_channels, H, W)
+        temporal_data = np.stack(timesteps_list, axis=0)
+        
+        # Vérifier que le nombre de canaux est correct
+        if temporal_data.shape[1] != self.num_channels:
+            print(f"⚠️ Ajustement du nombre de canaux: {temporal_data.shape[1]} -> {self.num_channels}")
+            if temporal_data.shape[1] < self.num_channels:
+                # Ajouter des canaux de zéros
+                padding_channels = np.zeros(
+                    (temporal_data.shape[0], self.num_channels - temporal_data.shape[1], *target_size),
+                    dtype=np.float32
+                )
+                temporal_data = np.concatenate([temporal_data, padding_channels], axis=1)
+            else:
+                # Retirer les canaux en trop
+                temporal_data = temporal_data[:, :self.num_channels, :, :]
         
         # Padding si nécessaire pour atteindre max_timesteps
-        if temporal_bandes.shape[0] < max_timesteps:
+        if temporal_data.shape[0] < max_timesteps:
+            num_channels = temporal_data.shape[1]
             padding = np.zeros(
-                (max_timesteps - temporal_bandes.shape[0], len(band_names), *target_size),
+                (max_timesteps - temporal_data.shape[0], num_channels, *target_size),
                 dtype=np.float32
             )
-            temporal_bandes = np.concatenate([temporal_bandes, padding], axis=0)
+            temporal_data = np.concatenate([temporal_data, padding], axis=0)
         
         # Convertir en tensor et ajouter dimension batch
-        temporal_bandes = torch.from_numpy(temporal_bandes).float()
-        temporal_bandes = temporal_bandes.unsqueeze(0)  # (1, T, bands, H, W)
+        temporal_data = torch.from_numpy(temporal_data).float()
+        temporal_data = temporal_data.unsqueeze(0)  # (1, T, channels, H, W)
         
-        return temporal_bandes
+        return temporal_data
     
     def predict(
         self,
         bandes_data: list,
+        indices_data: Optional[list] = None,
         return_proba: bool = True,
     ) -> Dict:
         """
-        Prédit la culture à partir des bandes Sentinel
+        Prédit la culture à partir des bandes Sentinel et indices
         
         Args:
             bandes_data: Liste de dictionnaires avec les données des bandes
+            indices_data: Liste de dictionnaires avec les données des indices (optionnel)
             return_proba: Si True, retourne aussi les probabilités
         
         Returns:
@@ -220,12 +322,12 @@ class CulturePredictionService:
                 - 'probabilites': dict (toutes les probabilités si return_proba=True)
         """
         # Préparer les données
-        temporal_bandes = self.prepare_bandes_data(bandes_data)
-        temporal_bandes = temporal_bandes.to(self.device)
+        temporal_data = self.prepare_bandes_data(bandes_data, indices_data)
+        temporal_data = temporal_data.to(self.device)
         
         # Prédiction
         with torch.no_grad():
-            logits = self.model(temporal_bandes)
+            logits = self.model(temporal_data)
             probs = torch.softmax(logits, dim=-1)
             
             # Récupérer la classe prédite
@@ -235,7 +337,7 @@ class CulturePredictionService:
             
             # Logs de débogage
             print(f"🔍 Prédiction ML:")
-            print(f"   Shape input: {temporal_bandes.shape}")
+            print(f"   Shape input: {temporal_data.shape}")
             print(f"   Logits shape: {logits.shape}")
             print(f"   Logits values: {logits[0].cpu().numpy()}")
             print(f"   Probabilities shape: {probs.shape}")
@@ -270,7 +372,7 @@ class CulturePredictionService:
         Prédit la culture à partir d'une AnalyseCulture Django
         
         Args:
-            analyse: Instance d'AnalyseCulture avec des bandes associées
+            analyse: Instance d'AnalyseCulture avec des bandes et indices associés
         
         Returns:
             Dictionnaire avec la prédiction
@@ -281,7 +383,7 @@ class CulturePredictionService:
         if bandes.count() == 0:
             raise ValueError(f"L'analyse {analyse.id} n'a pas de bandes Sentinel")
         
-        # Préparer les données
+        # Préparer les données des bandes
         bandes_data = []
         for bande in bandes:
             if bande.fichier:
@@ -300,9 +402,33 @@ class CulturePredictionService:
         if not bandes_data:
             raise ValueError(f"Aucune bande accessible pour l'analyse {analyse.id}")
         
+        # Récupérer les indices si activés (facultatifs)
+        indices_data = None
+        if self.use_indices:
+            from api.models import IndiceSentinel
+            indices = analyse.indices.all().order_by('date_debut')
+            if indices.exists():
+                indices_data = []
+                for indice in indices:
+                    if indice.fichier:
+                        try:
+                            file_path = indice.fichier.path
+                            if os.path.exists(file_path):
+                                indices_data.append({
+                                    'date_debut': indice.date_debut,
+                                    'fichier_path': file_path,
+                                })
+                        except Exception as e:
+                            print(f"⚠️ Erreur accès fichier indice {indice.id}: {e}")
+                            continue
+                if not indices_data:
+                    print(f"⚠️ Aucun indice accessible pour l'analyse {analyse.id}, utilisation des bandes brutes uniquement (indices remplis avec zéros)")
+            else:
+                print(f"⚠️ Aucun indice disponible pour l'analyse {analyse.id}, utilisation des bandes brutes uniquement (indices remplis avec zéros)")
+        
         # Faire la prédiction avec les probabilités
         import sys
-        result = self.predict(bandes_data, return_proba=True)
+        result = self.predict(bandes_data, indices_data, return_proba=True)
         print(f"🔍 predict_from_analyse - Probabilités retournées: {result.get('probabilites', {})}", flush=True)
         print(f"🔍 predict_from_analyse - Nombre de probabilités: {len(result.get('probabilites', {}))}", flush=True)
         sys.stdout.flush()

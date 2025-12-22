@@ -2342,6 +2342,104 @@ class CultureIdentificationService:
         
         return bandes_dict
     
+    def _appliquer_masque_parcelle_indices(self, indices, bbox_coords, parcelle_geometry):
+        """
+        Applique le masque de la parcelle aux indices calculés (comme pour les bandes)
+        
+        Args:
+            indices: Dictionnaire des indices calculés (clés: noms d'indices, valeurs: arrays numpy)
+            bbox_coords: Coordonnées du bbox [minx, miny, maxx, maxy]
+            parcelle_geometry: Géométrie de la parcelle (GEOSGeometry)
+        
+        Returns:
+            Dictionnaire des indices avec le masque appliqué, ou None en cas d'erreur
+        """
+        if not SHAPELY_AVAILABLE:
+            print("⚠️ Shapely non disponible, impossible d'appliquer le masque aux indices")
+            return indices
+        
+        try:
+            from PIL import Image, ImageDraw
+            import numpy as np
+            
+            if not indices:
+                return indices
+            
+            # Récupérer les dimensions depuis le premier indice
+            first_idx_name = next(iter(indices.keys()))
+            first_idx_array = indices[first_idx_name]
+            height, width = first_idx_array.shape
+            
+            minx, miny, maxx, maxy = bbox_coords
+            
+            # Convertir la géométrie GEOS en format GeoJSON pour shapely
+            if isinstance(parcelle_geometry, GEOSGeometry):
+                geojson_geom = json.loads(parcelle_geometry.geojson)
+            else:
+                geojson_geom = parcelle_geometry
+            
+            # Créer une géométrie shapely
+            geom_shapely = shape(geojson_geom)
+            
+            # Créer une image PIL pour le masque
+            mask_img = Image.new('L', (width, height), 0)  # 0 = masqué (noir)
+            draw = ImageDraw.Draw(mask_img)
+            
+            # Convertir les coordonnées géographiques en coordonnées pixel
+            if geom_shapely.geom_type == 'Polygon':
+                # Récupérer les coordonnées du polygone extérieur
+                exterior_coords = geom_shapely.exterior.coords
+                pixel_coords = []
+                
+                for lon, lat in exterior_coords:
+                    # Conversion de coordonnées géographiques vers pixels
+                    x = int(((lon - minx) / (maxx - minx)) * width)
+                    y = int(((maxy - lat) / (maxy - miny)) * height)
+                    pixel_coords.append((x, y))
+                
+                # Dessiner le polygone rempli en blanc (visible)
+                draw.polygon(pixel_coords, fill=255)  # 255 = visible (blanc)
+                
+                # Gérer les trous (interior rings)
+                for interior in geom_shapely.interiors:
+                    hole_coords = []
+                    for lon, lat in interior.coords:
+                        x = int(((lon - minx) / (maxx - minx)) * width)
+                        y = int(((maxy - lat) / (maxy - miny)) * height)
+                        hole_coords.append((x, y))
+                    # Dessiner les trous en noir (masqué)
+                    draw.polygon(hole_coords, fill=0)
+            
+            # Convertir le masque PIL en array numpy
+            mask_array = np.array(mask_img, dtype=np.uint8)
+            
+            # Vérifier que le masque contient des pixels visibles
+            mask_visible_count = np.sum(mask_array == 255)
+            if mask_visible_count == 0:
+                print(f"⚠️ Le masque ne contient aucun pixel visible pour les indices!")
+                return indices  # Retourner les indices non masqués plutôt que None
+            
+            # Appliquer le masque à tous les indices
+            indices_masques = {}
+            for idx_name, idx_array in indices.items():
+                if idx_array.shape != (height, width):
+                    print(f"⚠️ L'indice {idx_name} a une forme incorrecte: {idx_array.shape}, attendu: {(height, width)} - ignoré")
+                    continue
+                
+                # Appliquer le masque: pixels masqués = NaN
+                idx_array_masque = idx_array.copy()
+                idx_array_masque[mask_array == 0] = np.nan
+                indices_masques[idx_name] = idx_array_masque
+            
+            print(f"✅ Masque appliqué aux indices: {mask_visible_count}/{height*width} pixels visibles ({100*mask_visible_count/(height*width):.1f}%)")
+            return indices_masques
+            
+        except Exception as e:
+            print(f"⚠️ Erreur lors de l'application du masque aux indices: {e}")
+            import traceback
+            traceback.print_exc()
+            return indices  # Retourner les indices non masqués en cas d'erreur
+    
     def _sauvegarder_indices_tiff(self, indices, output_path, metadata=None):
         """
         Sauvegarde les indices dans un fichier TIFF multi-bandes
@@ -2521,14 +2619,6 @@ class CultureIdentificationService:
             
             print(f"✅ {len(indices)} indice(s) calculé(s): {', '.join(sorted(indices.keys())[:10])}{'...' if len(indices) > 10 else ''}")
             
-            # Préparer le chemin de sauvegarde
-            # Nouvelle structure : indices_sentinel/{annee}/
-            save_dir = os.path.join(settings.MEDIA_ROOT, 'indices_sentinel', str(analyse.annee))
-            os.makedirs(save_dir, exist_ok=True)
-            
-            filename = f"indices_{resolution}m_{date_debut}_{date_fin}.tif"
-            output_path = os.path.join(save_dir, filename)
-            
             # Récupérer les métadonnées depuis une bande existante
             bande_exemple = BandeSentinel.objects.filter(
                 analyse=analyse,
@@ -2543,6 +2633,23 @@ class CultureIdentificationService:
             # Ajouter la liste des indices dans les métadonnées
             metadata['indices'] = sorted(indices.keys())
             metadata['nombre_indices'] = len(indices)
+            
+            # Appliquer le masque de la parcelle aux indices (comme pour les bandes)
+            parcelle = analyse.parcelle if hasattr(analyse, 'parcelle') else None
+            if parcelle and parcelle.geometry and metadata.get('bbox'):
+                print(f"✂️ Application du masque de la parcelle aux indices...")
+                indices = self._appliquer_masque_parcelle_indices(indices, metadata['bbox'], parcelle.geometry)
+                if not indices:
+                    print(f"⚠️ Échec de l'application du masque aux indices")
+                    return None
+            
+            # Préparer le chemin de sauvegarde
+            # Nouvelle structure : indices_sentinel/{annee}/
+            save_dir = os.path.join(settings.MEDIA_ROOT, 'indices_sentinel', str(analyse.annee))
+            os.makedirs(save_dir, exist_ok=True)
+            
+            filename = f"indices_{resolution}m_{date_debut}_{date_fin}.tif"
+            output_path = os.path.join(save_dir, filename)
             
             # Sauvegarder les indices en TIFF
             if not self._sauvegarder_indices_tiff(indices, output_path, metadata):

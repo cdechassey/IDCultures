@@ -4,7 +4,7 @@ from rest_framework.response import Response
 from django.contrib.gis.geos import GEOSGeometry
 from django.db.models import Count, Q
 from django.conf import settings
-from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel
+from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel, IndiceSentinel
 from .serializers import (
     TelepacParcelleSerializer,
     ZoneAnalyseSerializer,
@@ -690,3 +690,203 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
             'metadata': metadata,
             'image_url': request.build_absolute_uri(f'/api/bandes/{bande.id}/image/') if bande.fichier else None
         })
+
+
+class IndiceSentinelViewSet(viewsets.ReadOnlyModelViewSet):
+    """ViewSet pour servir les indices Sentinel comme images"""
+    from .models import IndiceSentinel
+    queryset = IndiceSentinel.objects.all()
+    
+    @action(detail=True, methods=['get'])
+    def image(self, request, pk=None):
+        """Retourne l'image d'un indice spécifique en PNG avec les métadonnées pour Mapbox"""
+        from django.http import HttpResponse
+        from PIL import Image
+        import io
+        import os
+        import rasterio
+        import numpy as np
+        
+        indice_sentinel = self.get_object()
+        nom_indice = request.query_params.get('indice', 'NDVI')  # Par défaut NDVI
+        
+        if not indice_sentinel.fichier:
+            return Response(
+                {'error': 'Aucun fichier associé à cet indice'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        try:
+            # Obtenir le chemin du fichier TIFF
+            file_path = indice_sentinel.fichier.path if hasattr(indice_sentinel.fichier, 'path') else None
+            if not file_path:
+                file_path = os.path.join(settings.MEDIA_ROOT, str(indice_sentinel.fichier))
+            
+            if not os.path.exists(file_path):
+                return Response(
+                    {'error': f'Fichier introuvable: {file_path}'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+            
+            # Récupérer la liste des indices disponibles
+            metadata = indice_sentinel.metadata or {}
+            indices_disponibles = metadata.get('indices', [])
+            
+            if nom_indice not in indices_disponibles:
+                return Response(
+                    {'error': f'Indice {nom_indice} non disponible. Indices disponibles: {", ".join(indices_disponibles)}'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+            
+            # Ouvrir le TIFF et extraire la bande correspondant à l'indice
+            with rasterio.open(file_path) as src:
+                # Trouver l'index de la bande correspondant à l'indice
+                band_idx = None
+                
+                # Méthode 1: Chercher par description
+                if src.descriptions:
+                    for i in range(1, src.count + 1):
+                        desc = src.descriptions[i - 1]
+                        if desc and desc.strip() == nom_indice:
+                            band_idx = i - 1
+                            break
+                
+                # Méthode 2: Si pas trouvé, utiliser l'ordre trié des indices
+                if band_idx is None and nom_indice in indices_disponibles:
+                    # Les indices sont sauvegardés dans l'ordre trié (voir _sauvegarder_indices_tiff)
+                    sorted_indices = sorted(indices_disponibles)
+                    try:
+                        band_idx = sorted_indices.index(nom_indice)
+                    except ValueError:
+                        band_idx = None
+                
+                if band_idx is None or band_idx >= src.count:
+                    return Response(
+                        {'error': f'Impossible de trouver la bande pour l\'indice {nom_indice}. Indices disponibles: {indices_disponibles}, Nombre de bandes: {src.count}'},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
+                
+                # Lire la bande
+                band_data = src.read(band_idx + 1)
+                
+                # Si c'est un array 3D, prendre la première couche
+                if len(band_data.shape) == 3:
+                    band_data = band_data[0]
+                
+                # Normaliser les valeurs pour l'affichage
+                # Les indices sont généralement entre -1 et 1 ou 0 et 1
+                # Normaliser vers 0-255 pour l'affichage
+                valid_data = band_data[~np.isnan(band_data) & np.isfinite(band_data)]
+                
+                if len(valid_data) == 0:
+                    return Response(
+                        {'error': f'Aucune donnée valide pour l\'indice {nom_indice}'},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
+                
+                min_val = np.min(valid_data)
+                max_val = np.max(valid_data)
+                
+                # Normaliser vers 0-255
+                if max_val > min_val:
+                    normalized = ((band_data - min_val) / (max_val - min_val) * 255).astype(np.uint8)
+                else:
+                    normalized = np.zeros_like(band_data, dtype=np.uint8)
+                
+                # Remplacer NaN et Inf par 0
+                normalized = np.where(np.isnan(band_data) | ~np.isfinite(band_data), 0, normalized)
+                
+                # Convertir en image PIL
+                img = Image.fromarray(normalized, mode='L')
+                
+                # Convertir en RGB pour compatibilité
+                img = img.convert('RGB')
+            
+            # Convertir en PNG en mémoire
+            img_io = io.BytesIO()
+            img.save(img_io, format='PNG')
+            img_io.seek(0)
+            
+            # Récupérer les métadonnées (bbox)
+            bbox = metadata.get('bbox', [])
+            
+            # Retourner l'image avec les métadonnées
+            response = HttpResponse(img_io.getvalue(), content_type='image/png')
+            response['Content-Disposition'] = f'inline; filename="indice_{indice_sentinel.id}_{nom_indice}.png"'
+            
+            # Ajouter les métadonnées dans les headers
+            if bbox and len(bbox) == 4:
+                response['X-Bbox'] = ','.join(map(str, bbox))
+            
+            return response
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {'error': f'Erreur lors du chargement de l\'image: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+    
+    @action(detail=True, methods=['get'])
+    def metadata(self, request, pk=None):
+        """Retourne les métadonnées de l'indice (bbox, liste des indices disponibles, etc.)"""
+        indice_sentinel = self.get_object()
+        
+        metadata = indice_sentinel.metadata or {}
+        bbox = metadata.get('bbox', [])
+        indices_disponibles = metadata.get('indices', [])
+        
+        return Response({
+            'id': indice_sentinel.id,
+            'date_debut': indice_sentinel.date_debut.isoformat() if indice_sentinel.date_debut else None,
+            'date_fin': indice_sentinel.date_fin.isoformat() if indice_sentinel.date_fin else None,
+            'resolution': indice_sentinel.resolution,
+            'bbox': bbox,
+            'indices_disponibles': indices_disponibles,
+            'nombre_indices': len(indices_disponibles),
+            'metadata': metadata,
+        })
+    
+    @action(detail=False, methods=['get'])
+    def disponibles(self, request):
+        """Retourne tous les indices disponibles pour une analyse et une date"""
+        analyse_id = request.query_params.get('analyse_id')
+        date_debut = request.query_params.get('date_debut')
+        
+        if not analyse_id:
+            return Response(
+                {'error': 'Le paramètre analyse_id est requis'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        try:
+            queryset = IndiceSentinel.objects.filter(analyse_id=analyse_id)
+            
+            if date_debut:
+                queryset = queryset.filter(date_debut=date_debut)
+            
+            indices_data = []
+            for indice in queryset:
+                metadata = indice.metadata or {}
+                indices_disponibles = metadata.get('indices', [])
+                
+                indices_data.append({
+                    'id': indice.id,
+                    'date_debut': indice.date_debut.isoformat() if indice.date_debut else None,
+                    'date_fin': indice.date_fin.isoformat() if indice.date_fin else None,
+                    'resolution': indice.resolution,
+                    'bbox': metadata.get('bbox', []),
+                    'indices_disponibles': indices_disponibles,
+                    'image_url_template': request.build_absolute_uri(f'/api/indices/{indice.id}/image/?indice={{indice}}') if indice.fichier else None
+                })
+            
+            return Response({
+                'indices': indices_data,
+                'total': len(indices_data)
+            })
+        except Exception as e:
+            return Response(
+                {'error': f'Erreur lors de la récupération des indices: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
