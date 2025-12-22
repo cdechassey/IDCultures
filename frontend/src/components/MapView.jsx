@@ -1663,6 +1663,7 @@ const MapView = ({
                 }
                 indiceName={displayMode === 'indices' ? selectedIndice : null}
                 displayMode={displayMode}
+                selectedDate={selectedDate}
                 onFilterChange={setHistogramFilters}
               />
             )}

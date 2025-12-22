@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import './Histogram.css'
 
-const Histogram = ({ bandeId, indiceId, indiceName, displayMode, onFilterChange }) => {
+const Histogram = ({ bandeId, indiceId, indiceName, displayMode, onFilterChange, selectedDate }) => {
   const [histogramData, setHistogramData] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
@@ -11,6 +11,10 @@ const Histogram = ({ bandeId, indiceId, indiceName, displayMode, onFilterChange 
   const [tempMinFilter, setTempMinFilter] = useState(null)
   const [tempMaxFilter, setTempMaxFilter] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
+  // Stocker l'identifiant de la bande/indice pour détecter les changements
+  const [lastBandeId, setLastBandeId] = useState(null)
+  const [lastIndiceId, setLastIndiceId] = useState(null)
+  const [lastIndiceName, setLastIndiceName] = useState(null)
 
   useEffect(() => {
     const loadHistogram = async () => {
@@ -38,12 +42,35 @@ const Histogram = ({ bandeId, indiceId, indiceName, displayMode, onFilterChange 
 
         if (response && response.data) {
           setHistogramData(response.data)
-          // Réinitialiser les filtres quand de nouvelles données sont chargées
-          setMinFilter(null)
-          setMaxFilter(null)
-          setTempMinFilter(null)
-          setTempMaxFilter(null)
-          setIsDragging(false)
+          
+          // Vérifier si on a changé de bande ou d'indice (pas juste de date)
+          const bandeChanged = lastBandeId !== null && lastBandeId !== bandeId
+          const indiceChanged = (lastIndiceId !== null && lastIndiceId !== indiceId) || 
+                                (lastIndiceName !== null && lastIndiceName !== indiceName)
+          
+          // Réinitialiser les filtres seulement si on change de bande ou d'indice
+          if (bandeChanged || indiceChanged || (lastBandeId === null && lastIndiceId === null)) {
+            setMinFilter(null)
+            setMaxFilter(null)
+            setTempMinFilter(null)
+            setTempMaxFilter(null)
+            setIsDragging(false)
+          } else {
+            // Sinon, on garde les filtres (changement de date uniquement)
+            // Mais on doit ajuster les filtres si les nouvelles valeurs min/max sont différentes
+            const { min: newMin, max: newMax } = response.data
+            if (minFilter !== null && (minFilter < newMin || minFilter > newMax)) {
+              setMinFilter(null)
+            }
+            if (maxFilter !== null && (maxFilter < newMin || maxFilter > newMax)) {
+              setMaxFilter(null)
+            }
+          }
+          
+          // Mettre à jour les identifiants
+          setLastBandeId(bandeId)
+          setLastIndiceId(indiceId)
+          setLastIndiceName(indiceName)
         } else {
           setHistogramData(null)
         }
@@ -57,7 +84,7 @@ const Histogram = ({ bandeId, indiceId, indiceName, displayMode, onFilterChange 
     }
 
     loadHistogram()
-  }, [bandeId, indiceId, indiceName, displayMode])
+  }, [bandeId, indiceId, indiceName, displayMode, lastBandeId, lastIndiceId, lastIndiceName])
 
   // Notifier le parent des changements de filtre (doit être avant les retours conditionnels)
   useEffect(() => {
@@ -178,89 +205,32 @@ const Histogram = ({ bandeId, indiceId, indiceName, displayMode, onFilterChange 
         <h4>Histogramme des valeurs</h4>
         {!isNaN(min) && !isNaN(max) && min !== max && (
           <div className="histogram-filters">
-          <div className="histogram-filter-group">
-            <label htmlFor="min-filter">Min:</label>
-            <input
-              id="min-filter"
-              type="range"
-              min={min}
-              max={max}
-              step={(max - min) / 1000}
-              value={currentMinFilter}
-              onChange={(e) => {
-                const newMin = parseFloat(e.target.value)
-                setIsDragging(true)
-                setTempMinFilter(newMin)
-                // Ajuster le max si nécessaire (utiliser la valeur max actuelle, temporaire ou réelle)
-                const currentMax = isDragging && tempMaxFilter !== null ? tempMaxFilter : (maxFilter !== null ? maxFilter : max)
-                if (newMin >= currentMax) {
-                  setTempMaxFilter(newMin)
-                }
-              }}
-              onMouseUp={(e) => {
-                const newMin = parseFloat(e.target.value)
-                const currentMax = isDragging && tempMaxFilter !== null ? tempMaxFilter : (maxFilter !== null ? maxFilter : max)
-                const newMax = newMin >= currentMax ? newMin : currentMax
-                applyFilters(newMin, newMax)
-              }}
-              onTouchEnd={(e) => {
-                const newMin = parseFloat(e.target.value)
-                const currentMax = isDragging && tempMaxFilter !== null ? tempMaxFilter : (maxFilter !== null ? maxFilter : max)
-                const newMax = newMin >= currentMax ? newMin : currentMax
-                applyFilters(newMin, newMax)
-              }}
-              className="histogram-slider"
-            />
-            <span className="histogram-filter-value">{currentMinFilter.toFixed(3)}</span>
-          </div>
-          <div className="histogram-filter-group">
-            <label htmlFor="max-filter">Max:</label>
-            <input
-              id="max-filter"
-              type="range"
-              min={min}
-              max={max}
-              step={(max - min) / 1000}
-              value={currentMaxFilter}
-              onChange={(e) => {
-                const newMax = parseFloat(e.target.value)
-                setIsDragging(true)
-                setTempMaxFilter(newMax)
-                // Ajuster le min si nécessaire (utiliser la valeur min actuelle, temporaire ou réelle)
-                const currentMin = isDragging && tempMinFilter !== null ? tempMinFilter : (minFilter !== null ? minFilter : min)
-                if (newMax <= currentMin) {
-                  setTempMinFilter(newMax)
-                }
-              }}
-              onMouseUp={(e) => {
-                const newMax = parseFloat(e.target.value)
-                const currentMin = isDragging && tempMinFilter !== null ? tempMinFilter : (minFilter !== null ? minFilter : min)
-                const newMin = newMax <= currentMin ? newMax : currentMin
-                applyFilters(newMin, newMax)
-              }}
-              onTouchEnd={(e) => {
-                const newMax = parseFloat(e.target.value)
-                const currentMin = isDragging && tempMinFilter !== null ? tempMinFilter : (minFilter !== null ? minFilter : min)
-                const newMin = newMax <= currentMin ? newMax : currentMin
-                applyFilters(newMin, newMax)
-              }}
-              className="histogram-slider"
-            />
-            <span className="histogram-filter-value">{currentMaxFilter.toFixed(3)}</span>
-          </div>
-          <button
-            className="histogram-reset-btn"
-            onClick={() => {
-              setMinFilter(null)
-              setMaxFilter(null)
-              setTempMinFilter(null)
-              setTempMaxFilter(null)
-              setIsDragging(false)
-            }}
-            title="Réinitialiser les filtres"
-          >
-            Réinitialiser
-          </button>
+            <div className="histogram-filter-info">
+              <div className="histogram-filter-info-item">
+                <span className="histogram-filter-label" style={{ color: '#007bff' }}>Min:</span>
+                <span className="histogram-filter-value">{currentMinFilter.toFixed(3)}</span>
+              </div>
+              <div className="histogram-filter-info-item">
+                <span className="histogram-filter-label" style={{ color: '#dc3545' }}>Max:</span>
+                <span className="histogram-filter-value">{currentMaxFilter.toFixed(3)}</span>
+              </div>
+              <button
+                className="histogram-reset-btn"
+                onClick={() => {
+                  setMinFilter(null)
+                  setMaxFilter(null)
+                  setTempMinFilter(null)
+                  setTempMaxFilter(null)
+                  setIsDragging(false)
+                }}
+                title="Réinitialiser les filtres"
+              >
+                Réinitialiser
+              </button>
+            </div>
+            <div className="histogram-filter-hint">
+              💡 Glissez les barres bleue (min) et rouge (max) dans l'histogramme pour filtrer
+            </div>
           </div>
         )}
         <div className="histogram-stats">
@@ -309,6 +279,100 @@ const Histogram = ({ bandeId, indiceId, indiceName, displayMode, onFilterChange 
             />
           )
         })}
+        
+        {/* Barres de filtre flottantes pour un meilleur contrôle */}
+        <div
+          className="histogram-filter-handle histogram-filter-handle-min"
+          style={{
+            position: 'absolute',
+            left: `${((currentMinFilter - min) / (max - min)) * 100}%`,
+            top: '0',
+            bottom: '0',
+            width: '4px',
+            backgroundColor: '#007bff',
+            cursor: 'ew-resize',
+            zIndex: 20,
+            transform: 'translateX(-50%)',
+          }}
+          onMouseDown={(e) => {
+            e.stopPropagation()
+            e.preventDefault()
+            setIsDragging(true)
+            const chartContainer = e.currentTarget.closest('.histogram-chart')
+            if (!chartContainer) return
+            
+            const handleMouseMove = (moveEvent) => {
+              const chartRect = chartContainer.getBoundingClientRect()
+              const x = moveEvent.clientX - chartRect.left
+              const percentage = Math.max(0, Math.min(100, (x / chartRect.width) * 100))
+              const newValue = min + (percentage / 100) * (max - min)
+              setTempMinFilter(newValue)
+              const currentMax = tempMaxFilter !== null ? tempMaxFilter : (maxFilter !== null ? maxFilter : max)
+              if (newValue >= currentMax) {
+                setTempMaxFilter(newValue)
+              }
+            }
+            const handleMouseUp = (upEvent) => {
+              const chartRect = chartContainer.getBoundingClientRect()
+              const x = upEvent.clientX - chartRect.left
+              const percentage = Math.max(0, Math.min(100, (x / chartRect.width) * 100))
+              const newValue = min + (percentage / 100) * (max - min)
+              const currentMax = tempMaxFilter !== null ? tempMaxFilter : (maxFilter !== null ? maxFilter : max)
+              const newMax = newValue >= currentMax ? newValue : currentMax
+              applyFilters(newValue, newMax)
+              document.removeEventListener('mousemove', handleMouseMove)
+              document.removeEventListener('mouseup', handleMouseUp)
+            }
+            document.addEventListener('mousemove', handleMouseMove)
+            document.addEventListener('mouseup', handleMouseUp)
+          }}
+        />
+        <div
+          className="histogram-filter-handle histogram-filter-handle-max"
+          style={{
+            position: 'absolute',
+            left: `${((currentMaxFilter - min) / (max - min)) * 100}%`,
+            top: '0',
+            bottom: '0',
+            width: '4px',
+            backgroundColor: '#dc3545',
+            cursor: 'ew-resize',
+            zIndex: 20,
+            transform: 'translateX(-50%)',
+          }}
+          onMouseDown={(e) => {
+            e.stopPropagation()
+            e.preventDefault()
+            setIsDragging(true)
+            const chartContainer = e.currentTarget.closest('.histogram-chart')
+            if (!chartContainer) return
+            
+            const handleMouseMove = (moveEvent) => {
+              const chartRect = chartContainer.getBoundingClientRect()
+              const x = moveEvent.clientX - chartRect.left
+              const percentage = Math.max(0, Math.min(100, (x / chartRect.width) * 100))
+              const newValue = min + (percentage / 100) * (max - min)
+              setTempMaxFilter(newValue)
+              const currentMin = tempMinFilter !== null ? tempMinFilter : (minFilter !== null ? minFilter : min)
+              if (newValue <= currentMin) {
+                setTempMinFilter(newValue)
+              }
+            }
+            const handleMouseUp = (upEvent) => {
+              const chartRect = chartContainer.getBoundingClientRect()
+              const x = upEvent.clientX - chartRect.left
+              const percentage = Math.max(0, Math.min(100, (x / chartRect.width) * 100))
+              const newValue = min + (percentage / 100) * (max - min)
+              const currentMin = tempMinFilter !== null ? tempMinFilter : (minFilter !== null ? minFilter : min)
+              const newMin = newValue <= currentMin ? newValue : currentMin
+              applyFilters(newMin, newValue)
+              document.removeEventListener('mousemove', handleMouseMove)
+              document.removeEventListener('mouseup', handleMouseUp)
+            }
+            document.addEventListener('mousemove', handleMouseMove)
+            document.addEventListener('mouseup', handleMouseUp)
+          }}
+        />
       </div>
       <div className="histogram-axis">
         <span>{currentMinFilter.toFixed(2)}</span>

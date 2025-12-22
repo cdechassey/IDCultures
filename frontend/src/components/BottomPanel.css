@@ -45,19 +45,9 @@
   overflow-y: auto;
   padding: 12px;
   display: flex;
+  flex-direction: column;
   gap: 12px;
-  flex-wrap: wrap;
-  align-items: flex-start;
-}
-
-.zones-container:has(.zone-card.selected) {
-  flex-wrap: nowrap;
-}
-
-.zones-container:has(.zone-card.selected) .zone-card:not(.selected) {
-  flex: 0 0 auto;
-  min-width: 200px;
-  max-width: 250px;
+  align-items: stretch;
 }
 
 .empty-message {
@@ -73,20 +63,15 @@
   border: 2px solid #ddd;
   border-radius: 8px;
   padding: 12px;
-  min-width: 300px;
-  max-width: 400px;
   cursor: pointer;
   transition: all 0.2s;
-  flex: 0 0 auto;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .zone-card.selected {
   border-color: #007bff;
   background: #e7f3ff;
-  min-width: 0;
-  max-width: none;
-  flex: 1 1 100%;
-  width: 100%;
 }
 
 .zone-card:hover {

@@ -31,28 +31,42 @@ const DateSelector = ({ bandes, selectedDate, onDateChange }) => {
     })
   }, [selectedDate, availableDates])
 
-  // Navigation vers la date précédente
+  // Navigation vers la date précédente (cyclique)
   const goToPrevious = () => {
-    if (currentIndex > 0) {
-      const prevDate = availableDates[currentIndex - 1]
-      // Convertir en format YYYY-MM-DD pour correspondre au format des bandes
-      const year = prevDate.getFullYear()
-      const month = String(prevDate.getMonth() + 1).padStart(2, '0')
-      const day = String(prevDate.getDate()).padStart(2, '0')
-      onDateChange(`${year}-${month}-${day}`)
+    if (availableDates.length === 0) return
+    
+    let newIndex
+    if (currentIndex <= 0) {
+      // Si on est à la première date, aller à la dernière
+      newIndex = availableDates.length - 1
+    } else {
+      newIndex = currentIndex - 1
     }
+    
+    const prevDate = availableDates[newIndex]
+    const year = prevDate.getFullYear()
+    const month = String(prevDate.getMonth() + 1).padStart(2, '0')
+    const day = String(prevDate.getDate()).padStart(2, '0')
+    onDateChange(`${year}-${month}-${day}`)
   }
 
-  // Navigation vers la date suivante
+  // Navigation vers la date suivante (cyclique)
   const goToNext = () => {
-    if (currentIndex < availableDates.length - 1) {
-      const nextDate = availableDates[currentIndex + 1]
-      // Convertir en format YYYY-MM-DD pour correspondre au format des bandes
-      const year = nextDate.getFullYear()
-      const month = String(nextDate.getMonth() + 1).padStart(2, '0')
-      const day = String(nextDate.getDate()).padStart(2, '0')
-      onDateChange(`${year}-${month}-${day}`)
+    if (availableDates.length === 0) return
+    
+    let newIndex
+    if (currentIndex >= availableDates.length - 1) {
+      // Si on est à la dernière date, aller à la première
+      newIndex = 0
+    } else {
+      newIndex = currentIndex + 1
     }
+    
+    const nextDate = availableDates[newIndex]
+    const year = nextDate.getFullYear()
+    const month = String(nextDate.getMonth() + 1).padStart(2, '0')
+    const day = String(nextDate.getDate()).padStart(2, '0')
+    onDateChange(`${year}-${month}-${day}`)
   }
 
   // Formater la date pour l'affichage
@@ -91,8 +105,7 @@ const DateSelector = ({ bandes, selectedDate, onDateChange }) => {
       <button
         className="nav-btn prev-btn"
         onClick={goToPrevious}
-        disabled={currentIndex <= 0}
-        title="Date précédente"
+        title={currentIndex <= 0 ? "Aller à la dernière date" : "Date précédente"}
       >
         ◀
       </button>
@@ -109,44 +122,21 @@ const DateSelector = ({ bandes, selectedDate, onDateChange }) => {
       <button
         className="nav-btn next-btn"
         onClick={goToNext}
-        disabled={currentIndex >= availableDates.length - 1}
-        title="Date suivante"
+        title={currentIndex >= availableDates.length - 1 ? "Aller à la première date" : "Date suivante"}
       >
         ▶
       </button>
 
       {showCalendar && (
-        <div className="calendar-dropdown">
-          <div className="calendar-header">
-            <h4>Passages disponibles</h4>
-            <button 
-              className="close-calendar-btn"
-              onClick={() => setShowCalendar(false)}
-            >
-              ✕
-            </button>
-          </div>
-          <div className="calendar-list">
-            {availableDates.map((date, idx) => {
-              const dateStr = date.toISOString().split('T')[0]
-              const isSelected = selectedDate === dateStr
-              
-              return (
-                <div
-                  key={dateStr}
-                  className={`calendar-item ${isSelected ? 'selected' : ''}`}
-                  onClick={() => {
-                    onDateChange(dateStr)
-                    setShowCalendar(false)
-                  }}
-                >
-                  <span className="calendar-date">{formatDate(dateStr)}</span>
-                  <span className="calendar-index">{idx + 1}</span>
-                </div>
-              )
-            })}
-          </div>
-        </div>
+        <CalendarView
+          availableDates={availableDates}
+          selectedDate={selectedDate}
+          onDateSelect={(dateStr) => {
+            onDateChange(dateStr)
+            setShowCalendar(false)
+          }}
+          onClose={() => setShowCalendar(false)}
+        />
       )}
     </div>
   )

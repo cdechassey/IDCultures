@@ -2009,8 +2009,11 @@ class CultureIdentificationService:
             nom_fichier = os.path.basename(file_path)
             
             # Calculer le chemin relatif depuis MEDIA_ROOT pour correspondre à la nouvelle structure
-            # Structure : {annee}/{band}/nom_fichier (sans le préfixe bandes_sentinel/ car upload_to l'ajoute)
+            # Pour les TIFF multi-bandes, tous les objets BandeSentinel pointent vers le même fichier
+            # Structure : {annee}/nom_fichier (sans le préfixe bandes_sentinel/ car upload_to l'ajoute)
             media_root = str(settings.MEDIA_ROOT)
+            is_tiff = file_path.lower().endswith(('.tif', '.tiff'))
+            
             if file_path.startswith(media_root):
                 # Extraire le chemin relatif (normalise les séparateurs de chemin)
                 rel_path = os.path.relpath(file_path, media_root).replace(os.sep, '/')
@@ -2020,11 +2023,24 @@ class CultureIdentificationService:
             else:
                 # Si le chemin n'est pas dans MEDIA_ROOT, utiliser la structure par défaut
                 annee_bande = date_debut_date.year
-                rel_path = f'{annee_bande}/{nom_bande}/{nom_fichier}'
+                # Pour les TIFF, ne pas mettre dans un sous-dossier de bande
+                rel_path = f'{annee_bande}/{nom_fichier}'
             
+            # Pour les TIFF multi-bandes, s'assurer que tous les objets utilisent le même nom de fichier
+            # Django FileField peut ajouter un suffixe aléatoire, donc on force le nom exact
             # Sauvegarder avec le chemin relatif complet
             with open(file_path, 'rb') as f:
-                bande.fichier.save(rel_path, File(f), save=False)
+                # Pour les TIFF, utiliser directement le nom du fichier sans sous-dossier de bande
+                # Cela garantit que tous les objets BandeSentinel pointent vers le même fichier TIFF
+                if is_tiff:
+                    # Pour les TIFF, utiliser le chemin exact sans sous-dossier de bande
+                    # Exemple: 2025/toutes_bandes_10m_2025-12-14_2025-12-16.tif
+                    bande.fichier.save(rel_path, File(f), save=False)
+                else:
+                    # Pour les PNG (rétrocompatibilité), utiliser la structure avec sous-dossier de bande
+                    annee_bande = date_debut_date.year
+                    rel_path_png = f'{annee_bande}/{nom_bande}/{nom_fichier}'
+                    bande.fichier.save(rel_path_png, File(f), save=False)
             
             # Sauvegarder les métadonnées
             bbox_data = resultat_bande.get('bbox')
@@ -2154,24 +2170,72 @@ class CultureIdentificationService:
                 if not file_path or not os.path.exists(file_path):
                     continue
                 
-                # Charger l'image
-                img = Image.open(file_path)
-                if img.mode != 'L':
-                    img = img.convert('L')
+                # Déterminer si c'est un TIFF ou PNG
+                is_tiff = file_path.lower().endswith(('.tif', '.tiff'))
                 
-                # Convertir en array numpy
-                # Les fichiers PNG sont normalisés 0-255 avec un gain de 3.0 appliqué
-                # Pour reconvertir en réflectance: diviser par 255 puis par le gain
-                img_array = np.array(img, dtype=np.float32)
-                
-                # Les fichiers PNG sont sauvegardés avec: normalized = clip(reflectance * gain * 255, 0, 255)
-                # Donc: reflectance ≈ normalized / (gain * 255)
-                # Gain utilisé lors de la sauvegarde: 3.0
-                gain = 3.0
-                img_array = img_array / (gain * 255.0)
-                
-                # Clamp entre 0 et 1 pour la réflectance
-                img_array = np.clip(img_array, 0.0, 1.0)
+                if is_tiff:
+                    # Charger depuis TIFF multi-bandes avec rasterio
+                    import rasterio
+                    with rasterio.open(file_path) as src:
+                        # Trouver l'index de la bande par son nom
+                        band_idx = None
+                        
+                        # Méthode 1: Chercher par description
+                        if src.descriptions:
+                            for i in range(1, src.count + 1):
+                                desc = src.descriptions[i - 1]
+                                if desc:
+                                    # Le format est "B02 - Blue" ou juste "B02"
+                                    band_name_from_desc = desc.split(' - ')[0].strip()
+                                    if band_name_from_desc == bande.nom_bande:
+                                        band_idx = i - 1
+                                        break
+                        
+                        # Méthode 2: Si pas trouvé, chercher dans l'ordre standard
+                        if band_idx is None:
+                            band_order = ['B01', 'B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'B08', 'B08A', 'B09', 'B10', 'B11', 'B12', 'CLP', 'SCL']
+                            try:
+                                band_idx = band_order.index(bande.nom_bande)
+                                if band_idx >= src.count:
+                                    band_idx = None
+                            except ValueError:
+                                band_idx = None
+                        
+                        if band_idx is None or band_idx >= src.count:
+                            print(f"⚠️ Impossible de trouver la bande {bande.nom_bande} dans le TIFF {file_path} (nombre de bandes: {src.count})")
+                            continue
+                        
+                        # Lire la bande
+                        band_data = src.read(band_idx + 1)
+                        
+                        # Si c'est un array 3D, prendre la première couche
+                        if len(band_data.shape) == 3:
+                            band_data = band_data[0]
+                        
+                        # Les données TIFF sont en réflectance brute (0-1)
+                        img_array = band_data.astype(np.float32)
+                        
+                        # Clamp entre 0 et 1 pour la réflectance
+                        img_array = np.clip(img_array, 0.0, 1.0)
+                else:
+                    # Charger depuis PNG (rétrocompatibilité)
+                    img = Image.open(file_path)
+                    if img.mode != 'L':
+                        img = img.convert('L')
+                    
+                    # Convertir en array numpy
+                    # Les fichiers PNG sont normalisés 0-255 avec un gain de 3.0 appliqué
+                    # Pour reconvertir en réflectance: diviser par 255 puis par le gain
+                    img_array = np.array(img, dtype=np.float32)
+                    
+                    # Les fichiers PNG sont sauvegardés avec: normalized = clip(reflectance * gain * 255, 0, 255)
+                    # Donc: reflectance ≈ normalized / (gain * 255)
+                    # Gain utilisé lors de la sauvegarde: 3.0
+                    gain = 3.0
+                    img_array = img_array / (gain * 255.0)
+                    
+                    # Clamp entre 0 et 1 pour la réflectance
+                    img_array = np.clip(img_array, 0.0, 1.0)
                 
                 # Grouper par résolution
                 if bande.resolution not in bandes_par_resolution:
@@ -2180,6 +2244,8 @@ class CultureIdentificationService:
                 
             except Exception as e:
                 print(f"⚠️ Erreur lors du chargement de la bande {bande.nom_bande}: {e}")
+                import traceback
+                traceback.print_exc()
                 continue
         
         # Déterminer la taille de référence (celle des bandes 10m)

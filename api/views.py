@@ -1027,31 +1027,29 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
         try:
             import rasterio
             
-            # Obtenir le chemin du fichier PNG
-            png_path = bande.fichier.path if hasattr(bande.fichier, 'path') else None
-            if not png_path:
-                png_path = os.path.join(settings.MEDIA_ROOT, str(bande.fichier))
+            # Obtenir le chemin du fichier enregistré dans la base de données
+            file_path = bande.fichier.path if hasattr(bande.fichier, 'path') else None
+            if not file_path:
+                file_path = os.path.join(settings.MEDIA_ROOT, str(bande.fichier))
             
-            # Chercher d'abord un fichier TIFF multi-bandes correspondant
-            tiff_path = None
-            if bande.date_debut and bande.date_fin:
-                date_debut_str = bande.date_debut.strftime('%Y-%m-%d')
-                date_fin_str = bande.date_fin.strftime('%Y-%m-%d')
-                tiff_filename = f"toutes_bandes_{bande.resolution}m_{date_debut_str}_{date_fin_str}.tif"
-                
-                png_dir = os.path.dirname(png_path)
-                tiff_path_candidate = os.path.join(png_dir, tiff_filename)
-                
-                if not os.path.exists(tiff_path_candidate):
-                    parent_dir = os.path.dirname(png_dir)
-                    tiff_path_candidate = os.path.join(parent_dir, tiff_filename)
-                
-                if os.path.exists(tiff_path_candidate):
-                    tiff_path = tiff_path_candidate
+            # Déterminer si c'est un TIFF ou PNG
+            is_tiff = file_path.lower().endswith(('.tif', '.tiff'))
             
-            # Utiliser le TIFF si disponible, sinon le PNG
-            use_tiff = tiff_path is not None and os.path.exists(tiff_path)
-            file_path = tiff_path if use_tiff else png_path
+            # Si le fichier n'existe pas avec le suffixe Django, essayer sans le suffixe
+            if not os.path.exists(file_path) and is_tiff:
+                # Django FileField peut ajouter un suffixe aléatoire (ex: _lU93xli)
+                # Essayer de trouver le fichier sans suffixe
+                base_name = os.path.basename(file_path)
+                # Chercher le pattern: toutes_bandes_XXm_YYYY-MM-DD_YYYY-MM-DD_XXXXX.tif
+                # et essayer sans le suffixe final
+                if '_' in base_name:
+                    parts = base_name.rsplit('_', 1)
+                    if len(parts) == 2 and parts[1].endswith('.tif'):
+                        # Probablement un suffixe Django, essayer sans
+                        dir_path = os.path.dirname(file_path)
+                        candidate_path = os.path.join(dir_path, parts[0] + '.tif')
+                        if os.path.exists(candidate_path):
+                            file_path = candidate_path
             
             if not os.path.exists(file_path):
                 return Response(
@@ -1059,8 +1057,8 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
                     status=status.HTTP_404_NOT_FOUND
                 )
             
-            if use_tiff:
-                # Lire depuis TIFF multi-bandes
+            if is_tiff:
+                # Lire depuis TIFF multi-bandes avec rasterio
                 with rasterio.open(file_path) as src:
                     # Trouver l'index de la bande
                     band_idx = None
@@ -1083,25 +1081,21 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
                             band_idx = None
                     
                     if band_idx is None or band_idx >= src.count:
-                        # Fallback sur PNG
-                        if os.path.exists(png_path):
-                            file_path = png_path
-                            use_tiff = False
-                        else:
-                            return Response(
-                                {'error': f'Impossible de trouver la bande {bande.nom_bande} dans le TIFF'},
-                                status=status.HTTP_404_NOT_FOUND
-                            )
+                        return Response(
+                            {'error': f'Impossible de trouver la bande {bande.nom_bande} dans le TIFF. Nombre de bandes: {src.count}'},
+                            status=status.HTTP_404_NOT_FOUND
+                        )
                     
-                    if use_tiff:
-                        band_data = src.read(band_idx + 1)
-                        if len(band_data.shape) == 3:
-                            band_data = band_data[0]
-                        img_array = band_data.astype(np.float32)
-                        height, width = img_array.shape
-            
-            if not use_tiff:
-                # Lire depuis PNG
+                    # Lire la bande
+                    band_data = src.read(band_idx + 1)
+                    if len(band_data.shape) == 3:
+                        band_data = band_data[0]
+                    
+                    # Les données TIFF sont en réflectance brute (0-1)
+                    img_array = band_data.astype(np.float32)
+                    height, width = img_array.shape
+            else:
+                # Lire depuis PNG (rétrocompatibilité)
                 img = Image.open(file_path)
                 if img.mode != 'L':
                     img = img.convert('L')

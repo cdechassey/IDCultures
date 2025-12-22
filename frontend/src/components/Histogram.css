@@ -38,15 +38,39 @@
 .histogram-filters {
   display: flex !important;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 10px;
   padding: 10px;
   background: #f9fafb;
   border-radius: 4px;
   border: 1px solid #e5e7eb;
-  min-height: 100px;
   visibility: visible;
   opacity: 1;
+}
+
+.histogram-filter-info {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.histogram-filter-info-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.histogram-filter-label {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.histogram-filter-hint {
+  font-size: 11px;
+  color: #666;
+  font-style: italic;
+  margin-top: 4px;
 }
 
 .histogram-filter-group {
@@ -145,6 +169,7 @@
   border-left: 1px solid #e5e7eb;
   padding: 4px 0;
   gap: 1px;
+  position: relative;
 }
 
 .histogram-bar {
@@ -159,6 +184,28 @@
 .histogram-bar.filtered {
   opacity: 0.2;
   cursor: not-allowed;
+}
+
+.histogram-filter-handle {
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+  transition: background-color 0.2s;
+}
+
+.histogram-filter-handle:hover {
+  width: 6px !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.histogram-filter-handle-min {
+  border-left: 2px solid white;
+}
+
+.histogram-filter-handle-max {
+  border-right: 2px solid white;
+}
+
+.histogram-filter-bar {
+  pointer-events: auto;
 }
 
 .histogram-axis {
