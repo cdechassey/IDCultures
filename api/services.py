@@ -1137,178 +1137,43 @@ class SentinelHubService:
                     clp_data = image_data[clp_idx, :, :] if num_bands > clp_idx else None
                     scl_data = image_data[scl_idx, :, :] if num_bands > scl_idx else None
 
-                    # Sauvegarder chaque bande individuellement en PNG (normalisé 0-255)
+                    # Calculer les statistiques et ratios de nuages pour chaque bande
+                    cloud_ratio_clp = None
+                    cloud_ratio_scl = None
+                    if clp_data is not None and clp_data.size > 0:
+                        cloud_ratio_clp = float(np.mean(clp_data >= 0.4))
+                        print(f"  Cloud ratio CLP: {cloud_ratio_clp:.2%} (seuil 0.4)")
+                    if scl_data is not None and scl_data.size > 0:
+                        scl_mask = np.isin(scl_data.astype(np.int32), [3, 8, 9, 10, 11])
+                        cloud_ratio_scl = float(np.mean(scl_mask))
+                        print(f"  Cloud ratio SCL: {cloud_ratio_scl:.2%} (classes nuages)")
+                    
+                    # Afficher les statistiques pour chaque bande (sans sauvegarder de PNG)
                     for idx, (band, band_sh) in enumerate(zip(bandes_group, bandes_group_sh)):
                         band_data = image_data[idx, :, :]
                         
-                        # Statistiques avant normalisation
-                        # Vérifier d'abord les valeurs brutes (y compris 0 et NaN)
+                        # Statistiques des données brutes
                         total_pixels = band_data.size
                         nan_count = np.sum(np.isnan(band_data))
                         zero_count = np.sum(band_data == 0)
                         positive_count = np.sum(band_data > 0)
-                        negative_count = np.sum(band_data < 0)
                         
-                        print(f"Bande {band} données brutes: total={total_pixels}, NaN={nan_count}, zéro={zero_count}, "
-                              f"positif={positive_count}, négatif={negative_count}, "
-                              f"min={np.nanmin(band_data):.6f}, max={np.nanmax(band_data):.6f}, "
-                              f"mean={np.nanmean(band_data):.6f}")
-                        
-                        valid_mask = ~np.isnan(band_data) & (band_data >= 0)  # Inclure 0 pour voir toutes les valeurs
+                        valid_mask = ~np.isnan(band_data) & (band_data >= 0)
                         if np.any(valid_mask):
                             min_refl = np.min(band_data[valid_mask])
                             max_refl = np.max(band_data[valid_mask])
                             mean_refl = np.mean(band_data[valid_mask])
-                            # Compter les valeurs strictement positives
-                            positive_mask = valid_mask & (band_data > 0)
-                            positive_count_valid = np.sum(positive_mask)
+                            positive_count_valid = np.sum(valid_mask & (band_data > 0))
                         else:
                             min_refl = max_refl = mean_refl = 0.0
                             positive_count_valid = 0
                         
-                        if positive_count_valid == 0:
-                            print(f"⚠️ Bande {band}: AUCUNE valeur positive dans les données Sentinel Hub!")
-                            # Essayer de sauvegarder quand même pour debug (peut-être que c'est normal pour certaines zones)
-                        
-                        # Normaliser les valeurs de réflectance (0-1) vers 0-255
-                        # Appliquer un gain pour améliorer la visibilité
-                        gain = 3.0
-                        # Remplacer NaN par 0 pour la normalisation
-                        band_data_clean = np.where(np.isnan(band_data), 0, band_data)
-                        normalized = np.clip(band_data_clean * gain * 255, 0, 255).astype(np.uint8)
-                        
-                        # Statistiques après normalisation
-                        valid_norm = normalized[valid_mask] if np.any(valid_mask) else normalized
-                        min_norm = int(np.min(valid_norm)) if valid_norm.size > 0 else 0
-                        max_norm = int(np.max(valid_norm)) if valid_norm.size > 0 else 0
-                        mean_norm = float(np.mean(valid_norm)) if valid_norm.size > 0 else 0.0
-                        
-                        print(f"Bande {band}: réflectance min={min_refl:.4f}, max={max_refl:.4f}, moy={mean_refl:.4f} -> normalisé min={min_norm}, max={max_norm}, moy={mean_norm:.1f}")
-
-                        # Estimation nébulosité basée sur CLP/SCL si disponibles
-                        cloud_ratio_clp = None
-                        cloud_ratio_scl = None
-                        if clp_data is not None and clp_data.size > 0:
-                            # CLP est une probabilité 0-1 (déjà normalisée), seuil 0.4
-                            cloud_ratio_clp = float(np.mean(clp_data >= 0.4))
-                            print(f"  Cloud ratio CLP: {cloud_ratio_clp:.2%} (seuil 0.4)")
-                        if scl_data is not None and scl_data.size > 0:
-                            # SCL classes nuages/ombres: 3, 8, 9, 10, 11
-                            scl_mask = np.isin(scl_data.astype(np.int32), [3, 8, 9, 10, 11])
-                            cloud_ratio_scl = float(np.mean(scl_mask))
-                            print(f"  Cloud ratio SCL: {cloud_ratio_scl:.2%} (classes nuages)")
-                        
-                        # Organiser par bande : save_dir contient déjà l'année, créer {band}/
-                        # Créer le sous-dossier pour cette bande
-                        band_dir = os.path.join(save_dir, band)
-                        os.makedirs(band_dir, exist_ok=True)
-                        
-                        # Nom de fichier pour cette bande
-                        band_filename = f"bande_{band}_{start_date}_{end_date}.png"
-                        band_path = os.path.join(band_dir, band_filename)
-                        
-                        # Vérifier les valeurs avant découpage
-                        if np.any(valid_mask):
-                            print(f"Bande {band} AVANT découpage: shape={normalized.shape}, "
-                                  f"min={min_norm}, max={max_norm}, moy={mean_norm:.1f}, "
-                                  f"pixels non-nuls={np.sum(normalized > 0)}/{normalized.size}")
-                        else:
-                            print(f"⚠️ Bande {band}: AUCUNE valeur valide avant découpage!")
-                        
-                        # Si on a la géométrie de la parcelle, découper l'image
-                        # MAIS seulement si on a des données valides
-                        image_saved = False
-                        if parcelle_geometry and positive_count_valid > 0:
-                            clipped_path = self._decouper_image_parcelle(
-                                normalized, bbox_coords, parcelle_geometry, band_path
-                            )
-                            if clipped_path:
-                                band_path = clipped_path
-                                image_saved = True
-                                print(f"Bande {band} découpée et sauvegardée: {band_path}")
-                            else:
-                                print(f"⚠️ Échec du découpage pour la bande {band}, sauvegarde sans découpage")
-                        elif parcelle_geometry and positive_count_valid == 0:
-                            print(f"⚠️ Pas de découpage pour la bande {band}: aucune valeur positive dans les données")
-                        
-                        # Sauvegarder l'image si elle n'a pas déjà été sauvegardée
-                        if not image_saved:
-                            img = Image.fromarray(normalized, 'L')  # Mode L = grayscale
-                            img.save(band_path, format='PNG')
-                            print(f"Bande {band} sauvegardée (sans découpage): {band_path}")
-                        
-                        resultats_combines.append({
-                            'bande': band,
-                            'nom': SENTINEL2_BANDS[band]['name'],
-                            'resolution_native': SENTINEL2_BANDS[band]['resolution'],
-                            'file_path': band_path,
-                            'bbox': bbox_coords,
-                            'size': (actual_width, actual_height),
-                            'resolution': res,  # Utiliser la résolution de ce groupe
-                            'cloud_ratio': cloud_ratio_clp if cloud_ratio_clp is not None else cloud_ratio_scl,
-                            'cloud_ratio_clp': cloud_ratio_clp,
-                            'cloud_ratio_scl': cloud_ratio_scl
-                        })
-
-                    # Sauvegarder une visualisation CLP si disponible
-                    if clp_data is not None:
-                        clp_norm = np.clip(clp_data * 255, 0, 255).astype(np.uint8)
-                        clp_filename = f"clp_{start_date}_{end_date}.png"
-                        clp_path = os.path.join(save_dir, clp_filename)
-                        image_saved = False
-                        if parcelle_geometry:
-                            clipped_path = self._decouper_image_parcelle(
-                                clp_norm, bbox_coords, parcelle_geometry, clp_path
-                            )
-                            if clipped_path:
-                                clp_path = clipped_path
-                                image_saved = True
-                        if not image_saved:
-                            img_clp = Image.fromarray(clp_norm, 'L')
-                            img_clp.save(clp_path, format='PNG')
-                        resultats_combines.append({
-                            'bande': 'CLP',
-                            'nom': SENTINEL2_BANDS['CLP']['name'],
-                            'resolution_native': res,
-                            'file_path': clp_path,
-                            'bbox': bbox_coords,
-                            'size': (actual_width, actual_height),
-                            'resolution': res,
-                            'cloud_ratio': cloud_ratio_clp,
-                            'cloud_ratio_clp': cloud_ratio_clp,
-                            'cloud_ratio_scl': cloud_ratio_scl
-                        })
-
-                    # Sauvegarder une visualisation SCL si disponible
-                    if scl_data is not None:
-                        scl_norm = np.clip(scl_data * 20, 0, 255).astype(np.uint8)  # étirer pour visualisation
-                        scl_filename = f"scl_{start_date}_{end_date}.png"
-                        scl_path = os.path.join(save_dir, scl_filename)
-                        image_saved = False
-                        if parcelle_geometry:
-                            clipped_path = self._decouper_image_parcelle(
-                                scl_norm, bbox_coords, parcelle_geometry, scl_path
-                            )
-                            if clipped_path:
-                                scl_path = clipped_path
-                                image_saved = True
-                        if not image_saved:
-                            img_scl = Image.fromarray(scl_norm, 'L')
-                            img_scl.save(scl_path, format='PNG')
-                        resultats_combines.append({
-                            'bande': 'SCL',
-                            'nom': SENTINEL2_BANDS['SCL']['name'],
-                            'resolution_native': res,
-                            'file_path': scl_path,
-                            'bbox': bbox_coords,
-                            'size': (actual_width, actual_height),
-                            'resolution': res,
-                            'cloud_ratio': cloud_ratio_scl,
-                            'cloud_ratio_clp': cloud_ratio_clp,
-                            'cloud_ratio_scl': cloud_ratio_scl
-                        })
+                        print(f"Bande {band} (réflectance brute): shape={band_data.shape}, "
+                              f"min={min_refl:.4f}, max={max_refl:.4f}, moy={mean_refl:.4f}, "
+                              f"pixels valides={positive_count_valid}/{band_data.size}, "
+                              f"NaN={nan_count}, zéro={zero_count}")
                     
-                    # Sauvegarder aussi un fichier TIFF multi-bandes avec toutes les bandes de ce groupe
+                    # Sauvegarder uniquement un fichier TIFF multi-bandes avec toutes les bandes de ce groupe
                     tiff_filename = f"toutes_bandes_{res}m_{start_date}_{end_date}.tif"
                     tiff_path = os.path.join(save_dir, tiff_filename)
                     
@@ -1341,18 +1206,24 @@ class SentinelHubService:
                                 desc = band_name
                             dst.set_band_description(idx + 1, desc)
                     
-                    print(f"Fichier TIFF multi-bandes sauvegardé (résolution {res}m): {tiff_path}")
+                    print(f"✅ Fichier TIFF multi-bandes sauvegardé (résolution {res}m): {tiff_path}")
+                    print(f"   Contient {num_bands} bande(s): {', '.join(bandes_all)}")
                     
-                    resultats_combines.append({
-                        'bande': 'ALL',
-                        'nom': f'Toutes les bandes ({res}m)',
-                        'file_path': tiff_path,
-                        'bbox': bbox_coords,
-                        'size': (actual_width, actual_height),
-                        'resolution': res,
-                        'num_bands': num_bands,
-                        'bandes': bandes_all
-                    })
+                    # Créer un résultat pour chaque bande individuelle, tous pointant vers le même TIFF
+                    for idx, band_name in enumerate(bandes_all):
+                        resultats_combines.append({
+                            'bande': band_name,
+                            'nom': SENTINEL2_BANDS[band_name]['name'] if band_name in SENTINEL2_BANDS else band_name,
+                            'resolution_native': SENTINEL2_BANDS[band_name]['resolution'] if band_name in SENTINEL2_BANDS else res,
+                            'file_path': tiff_path,  # Tous pointent vers le même TIFF
+                            'bbox': bbox_coords,
+                            'size': (actual_width, actual_height),
+                            'resolution': res,
+                            'band_index': idx,  # Index de la bande dans le TIFF (pour référence future)
+                            'cloud_ratio': cloud_ratio_clp if cloud_ratio_clp is not None else cloud_ratio_scl,
+                            'cloud_ratio_clp': cloud_ratio_clp,
+                            'cloud_ratio_scl': cloud_ratio_scl
+                        })
             
             return resultats_combines
             

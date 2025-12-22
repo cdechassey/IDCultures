@@ -7,7 +7,8 @@ import TileViewer from './TileViewer'
 import DateSelector from './DateSelector'
 import BandeSelector from './BandeSelector'
 import IndiceSelector from './IndiceSelector'
-import { zonesService, indicesService } from '../services/api'
+import { zonesService, indicesService, bandesService } from '../services/api'
+import Histogram from './Histogram'
 import './MapView.css'
 
 // Note: Vous devrez définir votre clé API Mapbox dans une variable d'environnement
@@ -53,6 +54,7 @@ const MapView = ({
   const [selectedIndice, setSelectedIndice] = useState(null)
   const [displayMode, setDisplayMode] = useState('bandes') // 'bandes' ou 'indices'
   const [indicesData, setIndicesData] = useState([])
+  const [histogramFilters, setHistogramFilters] = useState({ min: null, max: null, hasFilter: false })
 
   // Fonction utilitaire pour déplacer les couches de parcelles au-dessus de toutes les tuiles
   const moveParcellesAboveTiles = () => {
@@ -946,8 +948,20 @@ const MapView = ({
                 continue
               }
               
-              const [minLng, minLat, maxLng, maxLat] = bbox
-              const imageUrl = indicesService.getImage(indice.id, selectedIndice)
+              const [indMinLng, indMinLat, indMaxLng, indMaxLat] = bbox
+              // Construire l'URL avec les paramètres de filtre si disponibles
+              let imageUrl = indicesService.getImage(indice.id, selectedIndice)
+              const params = new URLSearchParams()
+              if (histogramFilters.hasFilter && histogramFilters.min !== null) {
+                params.append('min', histogramFilters.min.toString())
+              }
+              if (histogramFilters.hasFilter && histogramFilters.max !== null) {
+                params.append('max', histogramFilters.max.toString())
+              }
+              if (params.toString()) {
+                // Ajouter les paramètres à l'URL existante
+                imageUrl += (imageUrl.includes('?') ? '&' : '?') + params.toString()
+              }
               
               // Vérifier si l'image existe avant de l'ajouter
               const imageExists = await checkImageExists(imageUrl)
@@ -962,20 +976,22 @@ const MapView = ({
                 type: 'image',
                 url: imageUrl,
                 coordinates: [
-                  [minLng, maxLat],
-                  [maxLng, maxLat],
-                  [maxLng, minLat],
-                  [minLng, minLat]
+                  [indMinLng, indMaxLat],
+                  [indMaxLng, indMaxLat],
+                  [indMaxLng, indMinLat],
+                  [indMinLng, indMinLat]
                 ]
               })
               
-              // Ajouter la couche raster
+              // Ajouter la couche raster avec opacité réduite si plusieurs tuiles
+              const opacity = validIndices.length > 1 ? 0.3 : 0.6
+              
               map.current.addLayer({
                 id: layerId,
                 type: 'raster',
                 source: sourceId,
                 paint: {
-                  'raster-opacity': 0.6
+                  'raster-opacity': opacity
                 }
               })
               
@@ -983,7 +999,20 @@ const MapView = ({
               moveParcellesAboveTiles()
               
               loadedCount++
-              window.console.log(`✅ Indice chargé: ${indice.id} (${selectedIndice}) - Parcelle: ${indice.parcelle_code || 'N/A'}`)
+              const [indMinLng2, indMinLat2, indMaxLng2, indMaxLat2] = bbox
+              window.console.log(`✅ Indice chargé: ${indice.id} (${selectedIndice}) - Parcelle: ${indice.parcelle_code || 'N/A'}`, {
+                bbox: [indMinLng2, indMinLat2, indMaxLng2, indMaxLat2],
+                sourceId,
+                layerId,
+                opacity
+              })
+              
+              // Vérifier que la couche est bien ajoutée
+              if (map.current.getLayer(layerId)) {
+                window.console.log(`  ✓ Couche ${layerId} confirmée sur la carte`)
+              } else {
+                window.console.error(`  ✗ Couche ${layerId} NON trouvée sur la carte!`)
+              }
             } catch (err) {
               errorCount++
               if (err.message && err.message.includes('already a source')) {
@@ -1003,6 +1032,13 @@ const MapView = ({
           const metadataErrors = metadataResults.filter(r => !r.success).length
           
           window.console.log(`📊 Résumé du chargement des indices: ${loadedCount} tuiles chargées, ${skippedCount} tuiles inexistantes ignorées, ${errorCount} erreurs d'ajout, ${metadataErrors} erreurs de métadonnées sur ${indicesForDate.length} total`)
+          
+          // Vérifier combien de couches sont réellement sur la carte
+          if (map.current) {
+            const allLayers = map.current.getStyle().layers || []
+            const indiceLayers = allLayers.filter(layer => layer.id.startsWith('indice-layer-'))
+            window.console.log(`🗺️ Couches d'indices sur la carte: ${indiceLayers.length}`, indiceLayers.map(l => l.id))
+          }
           
           if (metadataErrors > 0) {
             window.console.group('❌ Erreurs de métadonnées:')
@@ -1108,6 +1144,26 @@ const MapView = ({
         const validBandes = metadataResults.filter(r => r.success)
         
         window.console.log(`✅ ${validBandes.length} bandes avec métadonnées valides sur ${bandesForDate.length} total`)
+        
+        // Afficher les détails des bbox pour vérifier qu'elles sont différentes
+        window.console.group('📦 Détails des bbox des bandes:')
+        validBandes.forEach(({ bande, bbox }, index) => {
+          const [bboxMinLng, bboxMinLat, bboxMaxLng, bboxMaxLat] = bbox
+          window.console.log(`${index + 1}. Bande ${bande.id} (${bande.nom_bande}) - Parcelle: ${bande.parcelle_code || 'N/A'}:`, {
+            bbox: [bboxMinLng, bboxMinLat, bboxMaxLng, bboxMaxLat],
+            center: [(bboxMinLng + bboxMaxLng) / 2, (bboxMinLat + bboxMaxLat) / 2],
+            width: bboxMaxLng - bboxMinLng,
+            height: bboxMaxLat - bboxMinLat
+          })
+        })
+        window.console.groupEnd()
+        
+        // Vérifier s'il y a des bbox identiques (ce qui expliquerait pourquoi on ne voit qu'une tuile)
+        const bboxStrings = validBandes.map(({ bbox }) => JSON.stringify(bbox))
+        const uniqueBboxes = new Set(bboxStrings)
+        if (uniqueBboxes.size < validBandes.length) {
+          window.console.warn(`⚠️ ATTENTION: ${validBandes.length - uniqueBboxes.size} bande(s) ont la même bbox! Cela peut expliquer pourquoi on ne voit qu'une tuile.`)
+        }
         
         // Étape 2: Ajouter les sources et couches séquentiellement pour éviter les conflits
         if (validBandes.length === 0) {
@@ -1282,8 +1338,19 @@ const MapView = ({
               continue
             }
             
-            const [minLng, minLat, maxLng, maxLat] = bbox
-            const imageUrl = `/api/bandes/${bande.id}/image/`
+            const [bandeMinLng, bandeMinLat, bandeMaxLng, bandeMaxLat] = bbox
+            // Construire l'URL avec les paramètres de filtre si disponibles
+            let imageUrl = `/api/bandes/${bande.id}/image/`
+            const params = new URLSearchParams()
+            if (histogramFilters.hasFilter && histogramFilters.min !== null) {
+              params.append('min', histogramFilters.min.toString())
+            }
+            if (histogramFilters.hasFilter && histogramFilters.max !== null) {
+              params.append('max', histogramFilters.max.toString())
+            }
+            if (params.toString()) {
+              imageUrl += `?${params.toString()}`
+            }
             
             // Vérifier si l'image existe avant de l'ajouter
             const imageExists = await checkImageExists(imageUrl)
@@ -1298,28 +1365,44 @@ const MapView = ({
               type: 'image',
               url: imageUrl,
               coordinates: [
-                [minLng, maxLat], // top-left (SW)
-                [maxLng, maxLat], // top-right (SE)
-                [maxLng, minLat], // bottom-right (NE)
-                [minLng, minLat]  // bottom-left (NW)
+                [bandeMinLng, bandeMaxLat], // top-left (SW)
+                [bandeMaxLng, bandeMaxLat], // top-right (SE)
+                [bandeMaxLng, bandeMinLat], // bottom-right (NE)
+                [bandeMinLng, bandeMinLat]  // bottom-left (NW)
               ]
             })
             
-            // Ajouter la couche raster avec une opacité plus faible pour voir toutes les tuiles superposées
-            map.current.addLayer({
-              id: layerId,
-              type: 'raster',
-              source: sourceId,
-              paint: {
-                'raster-opacity': 0.4 // Opacité réduite pour voir toutes les tuiles
+              // Ajouter la couche raster avec une opacité réduite pour voir toutes les tuiles superposées
+              // Opacité encore plus faible si plusieurs tuiles (pour voir les superpositions)
+              const opacity = validBandes.length > 1 ? 0.3 : 0.4
+              
+              map.current.addLayer({
+                id: layerId,
+                type: 'raster',
+                source: sourceId,
+                paint: {
+                  'raster-opacity': opacity
+                }
+              })
+              
+              // Déplacer les parcelles au-dessus de cette tuile
+              moveParcellesAboveTiles()
+              
+              loadedCount++
+              const [bandeMinLng2, bandeMinLat2, bandeMaxLng2, bandeMaxLat2] = bbox
+              window.console.log(`✅ Tuile chargée: ${bande.id} (${bande.nom_bande}) - Parcelle: ${bande.parcelle_code || 'N/A'}`, {
+                bbox: [bandeMinLng2, bandeMinLat2, bandeMaxLng2, bandeMaxLat2],
+                sourceId,
+                layerId,
+                opacity
+              })
+              
+              // Vérifier que la couche est bien ajoutée
+              if (map.current.getLayer(layerId)) {
+                window.console.log(`  ✓ Couche ${layerId} confirmée sur la carte`)
+              } else {
+                window.console.error(`  ✗ Couche ${layerId} NON trouvée sur la carte!`)
               }
-            })
-            
-            // Déplacer les parcelles au-dessus de cette tuile
-            moveParcellesAboveTiles()
-            
-            loadedCount++
-            window.console.log(`✅ Tuile chargée: ${bande.id} (${bande.nom_bande}) - Parcelle: ${bande.parcelle_code || 'N/A'}`)
           } catch (err) {
             errorCount++
             // Vérifier si c'est l'erreur "source already exists"
@@ -1400,7 +1483,7 @@ const MapView = ({
         })
       }
     }
-  }, [selectedZone, zoneAnalyses, selectedDate, selectedBande, selectedIndice, displayMode, indicesData, mapLoaded, styleLoaded, parcelles])
+  }, [selectedZone, zoneAnalyses, selectedDate, selectedBande, selectedIndice, displayMode, indicesData, mapLoaded, styleLoaded, parcelles, histogramFilters])
 
   const demarrerDessinZone = () => {
     if (!draw.current) return
@@ -1552,6 +1635,35 @@ const MapView = ({
                   setSelectedIndice(indice)
                 }}
                 selectedDate={selectedDate}
+              />
+            )}
+            {/* Histogramme */}
+            {selectedDate && (
+              <Histogram
+                bandeId={
+                  displayMode === 'bandes' && selectedBande
+                    ? (() => {
+                        const allBandes = zoneAnalyses.flatMap(a => a.bandes || [])
+                        const bande = allBandes.find(
+                          b => b.date_debut === selectedDate && b.nom_bande === selectedBande
+                        )
+                        return bande?.id || null
+                      })()
+                    : null
+                }
+                indiceId={
+                  displayMode === 'indices' && selectedIndice
+                    ? (() => {
+                        const indice = indicesData.find(
+                          i => i.date_debut === selectedDate && i.indices_disponibles?.includes(selectedIndice)
+                        )
+                        return indice?.id || null
+                      })()
+                    : null
+                }
+                indiceName={displayMode === 'indices' ? selectedIndice : null}
+                displayMode={displayMode}
+                onFilterChange={setHistogramFilters}
               />
             )}
           </div>

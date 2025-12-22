@@ -42,6 +42,12 @@ export const tasksService = {
   getStatus: (taskId) => api.get('/tasks/status/', { params: { task_id: taskId } }),
 }
 
+// Service pour les bandes
+export const bandesService = {
+  getImage: (id) => `/api/bandes/${id}/image/`,
+  getHistogram: (id) => api.get(`/bandes/${id}/histogram/`),
+}
+
 // Service pour les indices
 export const indicesService = {
   getDisponibles: (analyseId, dateDebut) => 
@@ -50,6 +56,7 @@ export const indicesService = {
     }),
   getMetadata: (id) => api.get(`/indices/${id}/metadata/`),
   getImage: (id, indice) => `/api/indices/${id}/image/?indice=${indice}`,
+  getHistogram: (id, indice) => api.get(`/indices/${id}/histogram/`, { params: { indice } }),
 }
 
 // Fonction utilitaire pour obtenir l'URL d'une bande

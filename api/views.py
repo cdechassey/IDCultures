@@ -5,6 +5,12 @@ from django.contrib.gis.geos import GEOSGeometry
 from django.db.models import Count, Q
 from django.conf import settings
 from .models import TelepacParcelle, ZoneAnalyse, AnalyseCulture, BandeSentinel, IndiceSentinel
+import json
+try:
+    from shapely.geometry import shape
+    SHAPELY_AVAILABLE = True
+except ImportError:
+    SHAPELY_AVAILABLE = False
 from .serializers import (
     TelepacParcelleSerializer,
     ZoneAnalyseSerializer,
@@ -605,6 +611,133 @@ class TaskStatusViewSet(viewsets.ViewSet):
             )
 
 
+def _creer_masque_parcelle(parcelle_geometry, bbox_coords, width, height):
+    """
+    Crée un masque binaire pour les pixels à l'intérieur de la parcelle
+    
+    Args:
+        parcelle_geometry: Géométrie de la parcelle (GEOSGeometry)
+        bbox_coords: Coordonnées du bbox [minx, miny, maxx, maxy]
+        width: Largeur de l'image en pixels
+        height: Hauteur de l'image en pixels
+    
+    Returns:
+        Array numpy booléen (height, width) où True = pixel dans la parcelle
+    """
+    if not SHAPELY_AVAILABLE or not parcelle_geometry:
+        return None
+    
+    try:
+        from PIL import Image, ImageDraw
+        import numpy as np
+        
+        minx, miny, maxx, maxy = bbox_coords
+        
+        # Convertir la géométrie GEOS en format GeoJSON pour shapely
+        if isinstance(parcelle_geometry, GEOSGeometry):
+            geojson_geom = json.loads(parcelle_geometry.geojson)
+        else:
+            geojson_geom = parcelle_geometry
+        
+        # Créer une géométrie shapely
+        geom_shapely = shape(geojson_geom)
+        
+        # Créer une image PIL pour le masque
+        mask_img = Image.new('L', (width, height), 0)  # 0 = masqué (noir)
+        draw = ImageDraw.Draw(mask_img)
+        
+        # Convertir les coordonnées géographiques en coordonnées pixel
+        if geom_shapely.geom_type == 'Polygon':
+            # Récupérer les coordonnées du polygone extérieur
+            exterior_coords = geom_shapely.exterior.coords
+            pixel_coords = []
+            
+            for lon, lat in exterior_coords:
+                # Conversion de coordonnées géographiques vers pixels
+                x = int(((lon - minx) / (maxx - minx)) * width)
+                y = int(((maxy - lat) / (maxy - miny)) * height)
+                pixel_coords.append((x, y))
+            
+            # Dessiner le polygone rempli en blanc (visible)
+            draw.polygon(pixel_coords, fill=255)  # 255 = visible (blanc)
+            
+            # Gérer les trous (interior rings)
+            for interior in geom_shapely.interiors:
+                hole_coords = []
+                for lon, lat in interior.coords:
+                    x = int(((lon - minx) / (maxx - minx)) * width)
+                    y = int(((maxy - lat) / (maxy - miny)) * height)
+                    hole_coords.append((x, y))
+                # Dessiner les trous en noir (masqué)
+                draw.polygon(hole_coords, fill=0)
+        
+        # Convertir le masque PIL en array numpy booléen
+        mask_array = np.array(mask_img, dtype=np.uint8)
+        return mask_array == 255  # True pour les pixels dans la parcelle
+        
+    except Exception as e:
+        print(f"⚠️ Erreur lors de la création du masque de parcelle: {e}")
+        return None
+
+
+def _appliquer_colormap_vert_rouge(normalized_array):
+    """
+    Applique un dégradé vert-jaune-rouge à un array normalisé (0-255)
+    Vert pour les valeurs faibles, jaune pour les valeurs moyennes, rouge pour les valeurs élevées
+    
+    Args:
+        normalized_array: Array numpy uint8 (0-255)
+    
+    Returns:
+        Array RGB (height, width, 3) avec dégradé vert-jaune-rouge
+    """
+    import numpy as np
+    
+    # Normaliser vers 0-1
+    normalized_01 = normalized_array.astype(np.float32) / 255.0
+    
+    # Créer un dégradé vert → jaune → rouge
+    # Valeurs 0.0 → Vert (0, 255, 0)
+    # Valeurs 0.5 → Jaune (255, 255, 0)
+    # Valeurs 1.0 → Rouge (255, 0, 0)
+    
+    # Pour les valeurs de 0 à 0.5 : transition vert → jaune
+    # Pour les valeurs de 0.5 à 1.0 : transition jaune → rouge
+    mask_low = normalized_01 <= 0.5
+    mask_high = normalized_01 > 0.5
+    
+    # Initialiser les canaux
+    red = np.zeros_like(normalized_01, dtype=np.float32)
+    green = np.zeros_like(normalized_01, dtype=np.float32)
+    blue = np.zeros_like(normalized_01, dtype=np.float32)
+    
+    # Partie basse (0 à 0.5) : Vert → Jaune
+    # Red: 0 → 255 (linéaire de 0 à 0.5)
+    # Green: 255 (constant)
+    # Blue: 0 (constant)
+    red[mask_low] = (normalized_01[mask_low] / 0.5) * 255.0
+    green[mask_low] = 255.0
+    blue[mask_low] = 0.0
+    
+    # Partie haute (0.5 à 1.0) : Jaune → Rouge
+    # Red: 255 (constant)
+    # Green: 255 → 0 (linéaire de 0.5 à 1.0)
+    # Blue: 0 (constant)
+    red[mask_high] = 255.0
+    green[mask_high] = (1.0 - (normalized_01[mask_high] - 0.5) / 0.5) * 255.0
+    blue[mask_high] = 0.0
+    
+    # Convertir en uint8 et clamper
+    red = np.clip(red, 0, 255).astype(np.uint8)
+    green = np.clip(green, 0, 255).astype(np.uint8)
+    blue = np.clip(blue, 0, 255).astype(np.uint8)
+    
+    # Stacker les canaux RGB
+    rgb_array = np.stack([red, green, blue], axis=-1)
+    
+    return rgb_array
+
+
 class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
     """ViewSet pour servir les bandes Sentinel comme images"""
     from .models import BandeSentinel
@@ -612,11 +745,13 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
     
     @action(detail=True, methods=['get'])
     def image(self, request, pk=None):
-        """Retourne l'image de la bande en PNG avec les métadonnées pour Mapbox"""
+        """Retourne l'image de la bande en PNG normalisée avec dégradé vert-rouge, lue depuis TIFF ou PNG"""
         from django.http import HttpResponse
         from PIL import Image
         import io
         import os
+        import numpy as np
+        import rasterio
         
         bande = self.get_object()
         
@@ -627,10 +762,35 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
             )
         
         try:
-            # Obtenir le chemin du fichier
-            file_path = bande.fichier.path if hasattr(bande.fichier, 'path') else None
-            if not file_path:
-                file_path = os.path.join(settings.MEDIA_ROOT, str(bande.fichier))
+            # Obtenir le chemin du fichier PNG
+            png_path = bande.fichier.path if hasattr(bande.fichier, 'path') else None
+            if not png_path:
+                png_path = os.path.join(settings.MEDIA_ROOT, str(bande.fichier))
+            
+            # Chercher d'abord un fichier TIFF multi-bandes correspondant
+            # Structure attendue: toutes_bandes_{res}m_{date_debut}_{date_fin}.tif
+            tiff_path = None
+            if bande.date_debut and bande.date_fin:
+                # Construire le nom du TIFF multi-bandes
+                date_debut_str = bande.date_debut.strftime('%Y-%m-%d')
+                date_fin_str = bande.date_fin.strftime('%Y-%m-%d')
+                tiff_filename = f"toutes_bandes_{bande.resolution}m_{date_debut_str}_{date_fin_str}.tif"
+                
+                # Chercher dans le même répertoire que le PNG
+                png_dir = os.path.dirname(png_path)
+                tiff_path_candidate = os.path.join(png_dir, tiff_filename)
+                
+                # Si le PNG est dans un sous-dossier (ex: B02/), remonter d'un niveau
+                if not os.path.exists(tiff_path_candidate):
+                    parent_dir = os.path.dirname(png_dir)
+                    tiff_path_candidate = os.path.join(parent_dir, tiff_filename)
+                
+                if os.path.exists(tiff_path_candidate):
+                    tiff_path = tiff_path_candidate
+            
+            # Utiliser le TIFF si disponible, sinon le PNG
+            use_tiff = tiff_path is not None and os.path.exists(tiff_path)
+            file_path = tiff_path if use_tiff else png_path
             
             if not os.path.exists(file_path):
                 return Response(
@@ -638,23 +798,179 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
                     status=status.HTTP_404_NOT_FOUND
                 )
             
-            # Ouvrir l'image TIFF
-            img = Image.open(file_path)
+            if use_tiff:
+                # Lire depuis TIFF multi-bandes (comme pour les indices)
+                with rasterio.open(file_path) as src:
+                    # Trouver l'index de la bande par son nom
+                    band_idx = None
+                    
+                    # Méthode 1: Chercher par description
+                    if src.descriptions:
+                        for i in range(1, src.count + 1):
+                            desc = src.descriptions[i - 1]
+                            if desc:
+                                # Le format est "B02 - Blue" ou juste "B02"
+                                band_name_from_desc = desc.split(' - ')[0].strip()
+                                if band_name_from_desc == bande.nom_bande:
+                                    band_idx = i - 1
+                                    break
+                    
+                    # Méthode 2: Si pas trouvé, chercher dans l'ordre des bandes
+                    if band_idx is None:
+                        # Les bandes sont généralement dans l'ordre standard
+                        band_order = ['B01', 'B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'B08', 'B08A', 'B09', 'B10', 'B11', 'B12', 'CLP', 'SCL']
+                        try:
+                            band_idx = band_order.index(bande.nom_bande)
+                            if band_idx >= src.count:
+                                band_idx = None
+                        except ValueError:
+                            band_idx = None
+                    
+                    if band_idx is None or band_idx >= src.count:
+                        # Fallback sur PNG si la bande n'est pas trouvée dans le TIFF
+                        if os.path.exists(png_path):
+                            file_path = png_path
+                            use_tiff = False
+                        else:
+                            return Response(
+                                {'error': f'Impossible de trouver la bande {bande.nom_bande} dans le TIFF. Nombre de bandes: {src.count}'},
+                                status=status.HTTP_404_NOT_FOUND
+                            )
+                    
+                    if use_tiff:
+                        # Lire la bande depuis le TIFF
+                        band_data = src.read(band_idx + 1)
+                        
+                        # Si c'est un array 3D, prendre la première couche
+                        if len(band_data.shape) == 3:
+                            band_data = band_data[0]
+                        
+                        # Convertir en float32 pour la normalisation
+                        # Les données TIFF sont en réflectance (0-1) ou valeurs brutes
+                        img_array = band_data.astype(np.float32)
+                        height, width = img_array.shape
             
-            # Convertir en RGB si nécessaire (pour les bandes en niveaux de gris)
-            if img.mode == 'L':
-                img = img.convert('RGB')
-            elif img.mode not in ('RGB', 'RGBA'):
-                img = img.convert('RGB')
+            if not use_tiff:
+                # Lire depuis PNG (méthode existante)
+                img = Image.open(file_path)
+                
+                # Convertir en niveaux de gris si nécessaire
+                if img.mode != 'L':
+                    img = img.convert('L')
+                
+                # Convertir en array numpy
+                img_array = np.array(img, dtype=np.float32)
+                height, width = img_array.shape
+            
+            # Récupérer la géométrie de la parcelle pour créer un masque
+            parcelle = bande.analyse.parcelle if hasattr(bande, 'analyse') and bande.analyse else None
+            parcelle_mask = None
+            
+            # Récupérer les métadonnées (bbox)
+            metadata = bande.metadata or {}
+            bbox = metadata.get('bbox', [])
+            
+            if parcelle and parcelle.geometry and bbox and len(bbox) == 4:
+                # Créer le masque de la parcelle
+                parcelle_mask = _creer_masque_parcelle(parcelle.geometry, bbox, width, height)
+            
+            # Si on a un masque de parcelle, mettre les pixels hors parcelle à 0 AVANT la normalisation
+            if parcelle_mask is not None:
+                # Mettre à 0 tous les pixels hors parcelle
+                img_array = np.where(parcelle_mask, img_array, 0)
+            
+            # Normaliser les valeurs (étirement min-max vers 0-255)
+            # Filtrer les valeurs valides ET à l'intérieur de la parcelle
+            # Exclure les valeurs à 255 (saturation ou pixels masqués)
+            valid_mask = ~np.isnan(img_array) & np.isfinite(img_array) & (img_array > 0) & (img_array < 255)
+            
+            # Si on a un masque de parcelle, l'utiliser pour filtrer
+            if parcelle_mask is not None:
+                valid_mask = valid_mask & parcelle_mask
+                # Calculer min/max uniquement sur les pixels de la parcelle (sans les valeurs à 255)
+                valid_data = img_array[valid_mask]
+            else:
+                # Sinon, utiliser tous les pixels valides (sans les valeurs à 255)
+                valid_data = img_array[valid_mask]
+            
+            # Récupérer les paramètres de filtre min/max depuis la requête
+            filter_min = request.query_params.get('min', None)
+            filter_max = request.query_params.get('max', None)
+            
+            if filter_min is not None:
+                try:
+                    filter_min = float(filter_min)
+                except (ValueError, TypeError):
+                    filter_min = None
+            
+            if filter_max is not None:
+                try:
+                    filter_max = float(filter_max)
+                except (ValueError, TypeError):
+                    filter_max = None
+            
+            # Appliquer le filtre min/max si fourni
+            if filter_min is not None or filter_max is not None:
+                filter_mask = np.ones_like(img_array, dtype=bool)
+                if filter_min is not None:
+                    filter_mask = filter_mask & (img_array >= filter_min)
+                if filter_max is not None:
+                    filter_mask = filter_mask & (img_array <= filter_max)
+                # Masquer les pixels hors de la plage
+                img_array = np.where(filter_mask, img_array, np.nan)
+                # Mettre à jour le valid_mask
+                valid_mask = valid_mask & filter_mask
+                # Recalculer valid_data avec le nouveau mask
+                valid_data = img_array[valid_mask]
+            
+            if len(valid_data) == 0:
+                # Si aucune donnée valide, retourner une image noire
+                normalized = np.zeros_like(img_array, dtype=np.uint8)
+            else:
+                # Utiliser les valeurs filtrées pour min/max si fournies, sinon calculer
+                if filter_min is not None and filter_max is not None:
+                    min_val = filter_min
+                    max_val = filter_max
+                else:
+                    min_val = np.min(valid_data)
+                    max_val = np.max(valid_data)
+                
+                if max_val > min_val:
+                    # Normaliser vers 0-255 avec étirement min-max
+                    # Gérer les NaN et Inf pour éviter les warnings
+                    normalized_float = np.where(
+                        np.isfinite(img_array) & ~np.isnan(img_array) & valid_mask,
+                        ((img_array - min_val) / (max_val - min_val) * 255),
+                        0.0
+                    )
+                    normalized = np.clip(normalized_float, 0, 255).astype(np.uint8)
+                else:
+                    normalized = np.zeros_like(img_array, dtype=np.uint8)
+                
+                # Remplacer les valeurs invalides et les pixels hors parcelle par 0
+                if parcelle_mask is not None:
+                    # S'assurer que tous les pixels hors parcelle sont à 0
+                    normalized = np.where(parcelle_mask & (img_array > 0), normalized, 0)
+                else:
+                    # Si pas de masque, utiliser le valid_mask original
+                    normalized = np.where(~np.isnan(img_array) & np.isfinite(img_array) & (img_array > 0), normalized, 0)
+            
+            # Appliquer le dégradé vert-rouge
+            rgb_array = _appliquer_colormap_vert_rouge(normalized)
+            
+            # Créer un canal alpha : transparent pour les pixels à 0 (hors parcelle ou invalides)
+            alpha = np.where(normalized > 0, 255, 0).astype(np.uint8)
+            
+            # Combiner RGB + Alpha pour créer RGBA
+            rgba_array = np.dstack([rgb_array, alpha])
+            
+            # Convertir en image PIL
+            img = Image.fromarray(rgba_array, mode='RGBA')
             
             # Convertir en PNG en mémoire
             img_io = io.BytesIO()
             img.save(img_io, format='PNG')
             img_io.seek(0)
-            
-            # Récupérer les métadonnées (bbox)
-            metadata = bande.metadata or {}
-            bbox = metadata.get('bbox', [])
             
             # Retourner l'image avec les métadonnées
             response = HttpResponse(img_io.getvalue(), content_type='image/png')
@@ -667,6 +983,8 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
             return response
             
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             return Response(
                 {'error': f'Erreur lors du chargement de l\'image: {str(e)}'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -690,6 +1008,162 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
             'metadata': metadata,
             'image_url': request.build_absolute_uri(f'/api/bandes/{bande.id}/image/') if bande.fichier else None
         })
+    
+    @action(detail=True, methods=['get'])
+    def histogram(self, request, pk=None):
+        """Retourne l'histogramme des valeurs de la bande (uniquement pour les pixels de la parcelle)"""
+        import numpy as np
+        from PIL import Image
+        import os
+        
+        bande = self.get_object()
+        
+        if not bande.fichier:
+            return Response(
+                {'error': 'Aucun fichier associé à cette bande'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        try:
+            import rasterio
+            
+            # Obtenir le chemin du fichier PNG
+            png_path = bande.fichier.path if hasattr(bande.fichier, 'path') else None
+            if not png_path:
+                png_path = os.path.join(settings.MEDIA_ROOT, str(bande.fichier))
+            
+            # Chercher d'abord un fichier TIFF multi-bandes correspondant
+            tiff_path = None
+            if bande.date_debut and bande.date_fin:
+                date_debut_str = bande.date_debut.strftime('%Y-%m-%d')
+                date_fin_str = bande.date_fin.strftime('%Y-%m-%d')
+                tiff_filename = f"toutes_bandes_{bande.resolution}m_{date_debut_str}_{date_fin_str}.tif"
+                
+                png_dir = os.path.dirname(png_path)
+                tiff_path_candidate = os.path.join(png_dir, tiff_filename)
+                
+                if not os.path.exists(tiff_path_candidate):
+                    parent_dir = os.path.dirname(png_dir)
+                    tiff_path_candidate = os.path.join(parent_dir, tiff_filename)
+                
+                if os.path.exists(tiff_path_candidate):
+                    tiff_path = tiff_path_candidate
+            
+            # Utiliser le TIFF si disponible, sinon le PNG
+            use_tiff = tiff_path is not None and os.path.exists(tiff_path)
+            file_path = tiff_path if use_tiff else png_path
+            
+            if not os.path.exists(file_path):
+                return Response(
+                    {'error': f'Fichier introuvable: {file_path}'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+            
+            if use_tiff:
+                # Lire depuis TIFF multi-bandes
+                with rasterio.open(file_path) as src:
+                    # Trouver l'index de la bande
+                    band_idx = None
+                    if src.descriptions:
+                        for i in range(1, src.count + 1):
+                            desc = src.descriptions[i - 1]
+                            if desc:
+                                band_name_from_desc = desc.split(' - ')[0].strip()
+                                if band_name_from_desc == bande.nom_bande:
+                                    band_idx = i - 1
+                                    break
+                    
+                    if band_idx is None:
+                        band_order = ['B01', 'B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'B08', 'B08A', 'B09', 'B10', 'B11', 'B12', 'CLP', 'SCL']
+                        try:
+                            band_idx = band_order.index(bande.nom_bande)
+                            if band_idx >= src.count:
+                                band_idx = None
+                        except ValueError:
+                            band_idx = None
+                    
+                    if band_idx is None or band_idx >= src.count:
+                        # Fallback sur PNG
+                        if os.path.exists(png_path):
+                            file_path = png_path
+                            use_tiff = False
+                        else:
+                            return Response(
+                                {'error': f'Impossible de trouver la bande {bande.nom_bande} dans le TIFF'},
+                                status=status.HTTP_404_NOT_FOUND
+                            )
+                    
+                    if use_tiff:
+                        band_data = src.read(band_idx + 1)
+                        if len(band_data.shape) == 3:
+                            band_data = band_data[0]
+                        img_array = band_data.astype(np.float32)
+                        height, width = img_array.shape
+            
+            if not use_tiff:
+                # Lire depuis PNG
+                img = Image.open(file_path)
+                if img.mode != 'L':
+                    img = img.convert('L')
+                img_array = np.array(img, dtype=np.float32)
+                height, width = img_array.shape
+            
+            # Récupérer la géométrie de la parcelle pour créer un masque
+            parcelle = bande.analyse.parcelle if hasattr(bande, 'analyse') and bande.analyse else None
+            parcelle_mask = None
+            
+            metadata = bande.metadata or {}
+            bbox = metadata.get('bbox', [])
+            
+            if parcelle and parcelle.geometry and bbox and len(bbox) == 4:
+                parcelle_mask = _creer_masque_parcelle(parcelle.geometry, bbox, width, height)
+            
+            # Filtrer les valeurs valides ET à l'intérieur de la parcelle
+            # Exclure les valeurs à 255 (saturation ou pixels masqués)
+            valid_mask = ~np.isnan(img_array) & np.isfinite(img_array) & (img_array > 0) & (img_array < 255)
+            
+            if parcelle_mask is not None:
+                valid_mask = valid_mask & parcelle_mask
+            
+            valid_data = img_array[valid_mask]
+            
+            if len(valid_data) == 0:
+                return Response({
+                    'min': 0,
+                    'max': 0,
+                    'mean': 0,
+                    'std': 0,
+                    'histogram': [],
+                    'bins': []
+                })
+            
+            # Calculer les statistiques
+            min_val = float(np.min(valid_data))
+            max_val = float(np.max(valid_data))
+            mean_val = float(np.mean(valid_data))
+            std_val = float(np.std(valid_data))
+            
+            # Créer l'histogramme (50 bins)
+            num_bins = 50
+            hist, bins = np.histogram(valid_data, bins=num_bins, range=(min_val, max_val))
+            
+            return Response({
+                'min': min_val,
+                'max': max_val,
+                'mean': mean_val,
+                'std': std_val,
+                'count': len(valid_data),
+                'histogram': hist.tolist(),
+                'bins': bins.tolist()
+            })
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {'error': f'Erreur lors du calcul de l\'histogramme: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
 
 class IndiceSentinelViewSet(viewsets.ReadOnlyModelViewSet):
@@ -773,10 +1247,69 @@ class IndiceSentinelViewSet(viewsets.ReadOnlyModelViewSet):
                 if len(band_data.shape) == 3:
                     band_data = band_data[0]
                 
+                height, width = band_data.shape
+                
+                # Récupérer la géométrie de la parcelle pour créer un masque
+                parcelle = indice_sentinel.analyse.parcelle if hasattr(indice_sentinel, 'analyse') and indice_sentinel.analyse else None
+                parcelle_mask = None
+                
+                # Récupérer les métadonnées (bbox)
+                bbox = metadata.get('bbox', [])
+                
+                if parcelle and parcelle.geometry and bbox and len(bbox) == 4:
+                    # Créer le masque de la parcelle
+                    parcelle_mask = _creer_masque_parcelle(parcelle.geometry, bbox, width, height)
+                
+                # Si on a un masque de parcelle, mettre les pixels hors parcelle à NaN AVANT la normalisation
+                if parcelle_mask is not None:
+                    # Mettre à NaN tous les pixels hors parcelle (sera traité comme invalide)
+                    band_data = np.where(parcelle_mask, band_data, np.nan)
+                
                 # Normaliser les valeurs pour l'affichage
                 # Les indices sont généralement entre -1 et 1 ou 0 et 1
                 # Normaliser vers 0-255 pour l'affichage
-                valid_data = band_data[~np.isnan(band_data) & np.isfinite(band_data)]
+                # Filtrer les valeurs valides ET à l'intérieur de la parcelle
+                # Pour les indices, on ne filtre pas par 255 car ce sont des valeurs flottantes
+                valid_mask = ~np.isnan(band_data) & np.isfinite(band_data)
+                
+                # Si on a un masque de parcelle, l'utiliser pour filtrer
+                if parcelle_mask is not None:
+                    valid_mask = valid_mask & parcelle_mask
+                    # Calculer min/max uniquement sur les pixels de la parcelle
+                    valid_data = band_data[valid_mask]
+                else:
+                    # Sinon, utiliser tous les pixels valides
+                    valid_data = band_data[valid_mask]
+                
+                # Récupérer les paramètres de filtre min/max depuis la requête
+                filter_min = request.query_params.get('min', None)
+                filter_max = request.query_params.get('max', None)
+                
+                if filter_min is not None:
+                    try:
+                        filter_min = float(filter_min)
+                    except (ValueError, TypeError):
+                        filter_min = None
+                
+                if filter_max is not None:
+                    try:
+                        filter_max = float(filter_max)
+                    except (ValueError, TypeError):
+                        filter_max = None
+                
+                # Appliquer le filtre min/max si fourni
+                if filter_min is not None or filter_max is not None:
+                    filter_mask = np.ones_like(band_data, dtype=bool)
+                    if filter_min is not None:
+                        filter_mask = filter_mask & (band_data >= filter_min)
+                    if filter_max is not None:
+                        filter_mask = filter_mask & (band_data <= filter_max)
+                    # Masquer les pixels hors de la plage
+                    band_data = np.where(filter_mask, band_data, np.nan)
+                    # Mettre à jour le valid_mask
+                    valid_mask = valid_mask & filter_mask
+                    # Recalculer valid_data avec le nouveau mask
+                    valid_data = band_data[valid_mask]
                 
                 if len(valid_data) == 0:
                     return Response(
@@ -784,31 +1317,49 @@ class IndiceSentinelViewSet(viewsets.ReadOnlyModelViewSet):
                         status=status.HTTP_404_NOT_FOUND
                     )
                 
-                min_val = np.min(valid_data)
-                max_val = np.max(valid_data)
+                # Utiliser les valeurs filtrées pour min/max si fournies, sinon calculer
+                if filter_min is not None and filter_max is not None:
+                    min_val = filter_min
+                    max_val = filter_max
+                else:
+                    min_val = np.min(valid_data)
+                    max_val = np.max(valid_data)
                 
                 # Normaliser vers 0-255
                 if max_val > min_val:
-                    normalized = ((band_data - min_val) / (max_val - min_val) * 255).astype(np.uint8)
+                    # Gérer les NaN et Inf pour éviter les warnings
+                    normalized_float = np.where(
+                        np.isfinite(band_data) & ~np.isnan(band_data) & valid_mask,
+                        ((band_data - min_val) / (max_val - min_val) * 255),
+                        0.0
+                    )
+                    normalized = np.clip(normalized_float, 0, 255).astype(np.uint8)
                 else:
                     normalized = np.zeros_like(band_data, dtype=np.uint8)
                 
-                # Remplacer NaN et Inf par 0
-                normalized = np.where(np.isnan(band_data) | ~np.isfinite(band_data), 0, normalized)
+                # Remplacer NaN, Inf et les pixels hors parcelle par 0
+                if parcelle_mask is not None:
+                    # S'assurer que tous les pixels hors parcelle sont à 0
+                    normalized = np.where(parcelle_mask & valid_mask, normalized, 0)
+                else:
+                    normalized = np.where(~np.isnan(band_data) & np.isfinite(band_data), normalized, 0)
+                
+                # Appliquer le dégradé vert-rouge
+                rgb_array = _appliquer_colormap_vert_rouge(normalized)
+                
+                # Créer un canal alpha : transparent pour les pixels à 0 (hors parcelle ou invalides)
+                alpha = np.where(normalized > 0, 255, 0).astype(np.uint8)
+                
+                # Combiner RGB + Alpha pour créer RGBA
+                rgba_array = np.dstack([rgb_array, alpha])
                 
                 # Convertir en image PIL
-                img = Image.fromarray(normalized, mode='L')
-                
-                # Convertir en RGB pour compatibilité
-                img = img.convert('RGB')
+                img = Image.fromarray(rgba_array, mode='RGBA')
             
             # Convertir en PNG en mémoire
             img_io = io.BytesIO()
             img.save(img_io, format='PNG')
             img_io.seek(0)
-            
-            # Récupérer les métadonnées (bbox)
-            bbox = metadata.get('bbox', [])
             
             # Retourner l'image avec les métadonnées
             response = HttpResponse(img_io.getvalue(), content_type='image/png')
@@ -847,6 +1398,126 @@ class IndiceSentinelViewSet(viewsets.ReadOnlyModelViewSet):
             'nombre_indices': len(indices_disponibles),
             'metadata': metadata,
         })
+    
+    @action(detail=True, methods=['get'])
+    def histogram(self, request, pk=None):
+        """Retourne l'histogramme des valeurs d'un indice spécifique (uniquement pour les pixels de la parcelle)"""
+        import numpy as np
+        import rasterio
+        import os
+        
+        indice_sentinel = self.get_object()
+        nom_indice = request.query_params.get('indice', 'NDVI')
+        
+        if not indice_sentinel.fichier:
+            return Response(
+                {'error': 'Aucun fichier associé à cet indice'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        try:
+            file_path = indice_sentinel.fichier.path if hasattr(indice_sentinel.fichier, 'path') else None
+            if not file_path:
+                file_path = os.path.join(settings.MEDIA_ROOT, str(indice_sentinel.fichier))
+            
+            if not os.path.exists(file_path):
+                return Response(
+                    {'error': f'Fichier introuvable: {file_path}'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+            
+            metadata = indice_sentinel.metadata or {}
+            indices_disponibles = metadata.get('indices', [])
+            
+            if nom_indice not in indices_disponibles:
+                return Response(
+                    {'error': f'Indice {nom_indice} non disponible'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+            
+            # Ouvrir le TIFF et extraire la bande correspondant à l'indice
+            with rasterio.open(file_path) as src:
+                # Trouver l'index de la bande
+                band_idx = None
+                if src.descriptions:
+                    for i in range(1, src.count + 1):
+                        desc = src.descriptions[i - 1]
+                        if desc and desc.strip() == nom_indice:
+                            band_idx = i - 1
+                            break
+                
+                if band_idx is None and nom_indice in indices_disponibles:
+                    sorted_indices = sorted(indices_disponibles)
+                    try:
+                        band_idx = sorted_indices.index(nom_indice)
+                    except ValueError:
+                        band_idx = None
+                
+                if band_idx is None or band_idx >= src.count:
+                    return Response(
+                        {'error': f'Impossible de trouver la bande pour l\'indice {nom_indice}'},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
+                
+                band_data = src.read(band_idx + 1)
+                if len(band_data.shape) == 3:
+                    band_data = band_data[0]
+                
+                height, width = band_data.shape
+                
+                # Récupérer la géométrie de la parcelle
+                parcelle = indice_sentinel.analyse.parcelle if hasattr(indice_sentinel, 'analyse') and indice_sentinel.analyse else None
+                parcelle_mask = None
+                
+                bbox = metadata.get('bbox', [])
+                if parcelle and parcelle.geometry and bbox and len(bbox) == 4:
+                    parcelle_mask = _creer_masque_parcelle(parcelle.geometry, bbox, width, height)
+                
+                # Filtrer les valeurs valides ET à l'intérieur de la parcelle
+                valid_mask = ~np.isnan(band_data) & np.isfinite(band_data)
+                
+                if parcelle_mask is not None:
+                    valid_mask = valid_mask & parcelle_mask
+                
+                valid_data = band_data[valid_mask]
+                
+                if len(valid_data) == 0:
+                    return Response({
+                        'min': 0,
+                        'max': 0,
+                        'mean': 0,
+                        'std': 0,
+                        'histogram': [],
+                        'bins': []
+                    })
+                
+                # Calculer les statistiques
+                min_val = float(np.min(valid_data))
+                max_val = float(np.max(valid_data))
+                mean_val = float(np.mean(valid_data))
+                std_val = float(np.std(valid_data))
+                
+                # Créer l'histogramme (50 bins)
+                num_bins = 50
+                hist, bins = np.histogram(valid_data, bins=num_bins, range=(min_val, max_val))
+                
+                return Response({
+                    'min': min_val,
+                    'max': max_val,
+                    'mean': mean_val,
+                    'std': std_val,
+                    'count': len(valid_data),
+                    'histogram': hist.tolist(),
+                    'bins': bins.tolist()
+                })
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {'error': f'Erreur lors du calcul de l\'histogramme: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
     
     @action(detail=False, methods=['get'])
     def disponibles(self, request):
