@@ -89,3 +89,4 @@ for resultat_bande in resultats_bandes:
    - Erreur de transformation CRS
    - Erreur de découpage raster
 
+

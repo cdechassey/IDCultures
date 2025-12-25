@@ -36,3 +36,4 @@ Les URLs de tuiles sont toujours encodées (`%7Bz%7D` = `{z}`) lors des requête
 2. Vérifier si Leaflet remplace correctement les placeholders
 3. Si nécessaire, utiliser `imageOverlay` au lieu de `tileLayer` comme fallback
 
+

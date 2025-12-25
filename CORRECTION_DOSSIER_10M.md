@@ -41,3 +41,4 @@ media/tiles_sentinel/
 
 Les analyses et bandes peuvent maintenant être créées correctement car les tuiles sont trouvées dans le bon dossier, quelle que soit la résolution des bandes (10m ou 20m).
 
+

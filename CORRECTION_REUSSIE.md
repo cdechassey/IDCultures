@@ -44,3 +44,4 @@ Task api.tasks.analyser_zone[...] succeeded in 8.158s: {
 3. ⏳ Vérifier que toutes les parcelles ont des analyses
 4. ⏳ Vérifier que les indices sont bien associés aux analyses
 
+

@@ -42,3 +42,4 @@ Si tout fonctionne correctement, vous devriez voir :
 - Le test télécharge les données pour l'année 2024 (ou l'année courante si 2024 n'est pas encore disponible)
 - Les fichiers sont sauvegardés dans le répertoire `media/` configuré dans Django
 
+

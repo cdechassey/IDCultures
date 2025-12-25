@@ -98,3 +98,4 @@ def diagnostic_parcelles_zones():
 if __name__ == '__main__':
     diagnostic_parcelles_zones()
 
+

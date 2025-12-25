@@ -25,3 +25,4 @@ docker-compose run --rm web python test_indices_tiff.py
 echo ""
 echo "✅ Test terminé!"
 
+

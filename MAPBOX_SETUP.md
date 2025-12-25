@@ -37,3 +37,4 @@ Ouvrez votre navigateur sur `http://localhost:3000` et vérifiez que la carte s'
 - En développement local (sans Docker), créez un fichier `.env` dans le dossier `frontend/` avec `VITE_MAPBOX_TOKEN=votre_cle`
 - Ne commitez jamais votre clé API dans le dépôt Git
 
+

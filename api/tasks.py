@@ -12,6 +12,7 @@ from .services import CultureIdentificationService, TelepacService, SentinelHubS
 from .utils import get_years_window
 import subprocess
 import os
+from datetime import datetime
 from django.db.models import Q
 
 
@@ -425,6 +426,152 @@ def chercher_parcelles_rpg_task(self, zone_id, annee=None, utiliser_api=True):
             'annee': annee,
             'parcelles_count': len(parcelles),
             'parcelles': parcelles,
+            'status': 'completed'
+        }
+    except ZoneAnalyse.DoesNotExist:
+        return {
+            'zone_id': zone_id,
+            'error': f'Zone {zone_id} introuvable',
+            'status': 'failed'
+        }
+    except Exception as e:
+        return {
+            'zone_id': zone_id,
+            'error': str(e),
+            'status': 'failed'
+        }
+
+
+@shared_task(bind=True, name='api.tasks.telecharger_tuiles_zone')
+def telecharger_tuiles_zone_task(self, zone_id, annee, resolution=10):
+    """
+    Tâche Celery pour télécharger toutes les tuiles MGRS nécessaires pour une zone.
+    Cette tâche optimise les téléchargements en téléchargeant chaque tuile unique une seule fois,
+    même si plusieurs parcelles la partagent.
+    
+    Args:
+        zone_id: ID de la zone
+        annee: Année d'analyse
+        resolution: Résolution en mètres (10, 20, ou 60)
+    
+    Returns:
+        Dict avec les résultats du téléchargement
+    """
+    try:
+        zone = ZoneAnalyse.objects.get(pk=zone_id)
+        from .services import CultureIdentificationService
+        service = CultureIdentificationService()
+        
+        # Mettre à jour le statut
+        self.update_state(
+            state='PROGRESS',
+            meta={'current': 0, 'total': 100, 'status': f'Téléchargement des tuiles MGRS pour la zone {zone.nom or zone_id}'}
+        )
+        
+        # Récupérer toutes les parcelles de la zone
+        parcelles = list(TelepacParcelle.objects.filter(
+            geometry__intersects=zone.geometry,
+            annee=annee
+        ))
+        
+        if not parcelles:
+            return {
+                'zone_id': zone_id,
+                'error': f'Aucune parcelle trouvée pour la zone {zone_id} et l\'année {annee}',
+                'status': 'failed'
+            }
+        
+        # Calculer les tuiles MGRS nécessaires
+        tiles_data = service.tile_download_service.decouper_region_en_tuiles(
+            zone.geometry,
+            annee,
+            parcelles=parcelles
+        )
+        
+        # Grouper les parcelles par tuile
+        parcelles_par_tuile = service.tile_download_service.grouper_parcelles_par_tuile(parcelles, annee)
+        
+        total_tiles = len(tiles_data)
+        tiles_telechargees = 0
+        tiles_existantes = 0
+        tiles_erreurs = 0
+        
+        # Vérifier quelles tuiles existent déjà
+        from .services_tiles import TileService
+        tile_service = TileService()
+        
+        for idx, tile_data in enumerate(tiles_data):
+            tile_id = tile_data.get('tile_id')
+            bbox = tile_data.get('bbox')
+            dates_disponibles = tile_data.get('dates', [])
+            
+            if not tile_id or not bbox:
+                continue
+            
+            # Mettre à jour le statut
+            self.update_state(
+                state='PROGRESS',
+                meta={
+                    'current': idx + 1,
+                    'total': total_tiles,
+                    'status': f'Téléchargement de la tuile {tile_id} ({idx + 1}/{total_tiles})'
+                }
+            )
+            
+            # Vérifier quelles dates sont déjà téléchargées
+            dates_a_telecharger = []
+            for tile_date in dates_disponibles:
+                # Convertir la date si nécessaire
+                if isinstance(tile_date, str):
+                    try:
+                        from datetime import datetime
+                        tile_date = datetime.strptime(tile_date.split('T')[0], '%Y-%m-%d').date()
+                    except:
+                        continue
+                elif isinstance(tile_date, datetime):
+                    tile_date = tile_date.date()
+                
+                tuile_path = tile_service.get_tile_path(tile_id, annee, tile_date, resolution=resolution)
+                if not tuile_path or not os.path.exists(tuile_path):
+                    dates_a_telecharger.append(tile_date)
+            
+            if not dates_a_telecharger:
+                tiles_existantes += 1
+                print(f"✅ Tuile {tile_id} déjà téléchargée pour toutes les dates")
+                continue
+            
+            # Télécharger uniquement les dates manquantes
+            try:
+                print(f"📥 Téléchargement de {len(dates_a_telecharger)} date(s) pour la tuile {tile_id}")
+                resultats = service.tile_download_service.telecharger_tuile_complete(
+                    tile_id,
+                    annee,
+                    resolution=resolution,
+                    bbox_override=bbox,
+                    dates_disponibles=dates_a_telecharger
+                )
+                
+                if resultats:
+                    tiles_telechargees += 1
+                    print(f"✅ Tuile {tile_id} téléchargée avec succès")
+                else:
+                    tiles_erreurs += 1
+                    print(f"⚠ Aucun résultat pour la tuile {tile_id}")
+            except Exception as e:
+                tiles_erreurs += 1
+                print(f"❌ Erreur lors du téléchargement de la tuile {tile_id}: {e}")
+                import traceback
+                traceback.print_exc()
+        
+        return {
+            'zone_id': zone_id,
+            'zone_nom': zone.nom or f'Zone {zone_id}',
+            'annee': annee,
+            'total_tiles': total_tiles,
+            'tiles_telechargees': tiles_telechargees,
+            'tiles_existantes': tiles_existantes,
+            'tiles_erreurs': tiles_erreurs,
+            'parcelles_count': len(parcelles),
             'status': 'completed'
         }
     except ZoneAnalyse.DoesNotExist:

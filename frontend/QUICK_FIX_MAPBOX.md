@@ -40,3 +40,4 @@ docker compose up -d --build frontend
 
 Après redémarrage, ouvrez la console du navigateur. L'erreur devrait disparaître et la carte devrait s'afficher.
 
+

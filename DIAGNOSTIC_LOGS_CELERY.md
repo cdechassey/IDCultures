@@ -88,3 +88,4 @@ docker-compose exec web env | grep SENTINEL
 - `DIAGNOSTIC_COMPLET.md` : Diagnostic initial
 - `DIAGNOSTIC_LOGS_CELERY.md` : Ce fichier (analyse des logs)
 
+

@@ -112,3 +112,4 @@ const BandeSelector = ({ bandes, selectedBande, onBandeChange, selectedDate }) =
 
 export default BandeSelector
 
+

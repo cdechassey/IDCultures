@@ -42,3 +42,4 @@ Leaflet devrait maintenant pouvoir remplacer `{z}`, `{x}`, `{y}` par les valeurs
 2. Vérifier les logs du navigateur pour voir l'URL non encodée
 3. Vérifier que les requêtes de tuiles utilisent des valeurs numériques pour z, x, y
 
+

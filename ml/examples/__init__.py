@@ -1,4 +1,0 @@
-"""
-Exemples d'utilisation
-"""
-

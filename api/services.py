@@ -1502,12 +1502,479 @@ class TelepacService:
         }
 
 
+# Variable globale pour éviter d'afficher le warning mgrs plusieurs fois
+_mgrs_warning_shown = False
+
+class TileDownloadService:
+    """Service pour télécharger et gérer les tuiles Sentinel MGRS"""
+    
+    def __init__(self):
+        global _mgrs_warning_shown
+        self.sentinel_service = SentinelHubService()
+        self._base_dir = os.path.join(settings.MEDIA_ROOT, 'tiles_sentinel')
+        # Essayer d'importer mgrs pour le calcul des tuiles MGRS
+        try:
+            import mgrs
+            self.mgrs_converter = mgrs.MGRS()
+            self.mgrs_available = True
+        except ImportError:
+            self.mgrs_converter = None
+            self.mgrs_available = False
+            # Afficher le warning une seule fois
+            if not _mgrs_warning_shown:
+                print("⚠ Bibliothèque mgrs non disponible, utilisation de la méthode alternative (installer avec: pip install mgrs)")
+                _mgrs_warning_shown = True
+    
+    def _lonlat_to_mgrs(self, lon, lat):
+        """
+        Convertit des coordonnées lon/lat en identifiant MGRS.
+        
+        Args:
+            lon: Longitude (WGS84)
+            lat: Latitude (WGS84)
+        
+        Returns:
+            Identifiant MGRS (ex: '31TCJ') ou None si erreur
+        """
+        if self.mgrs_available and self.mgrs_converter:
+            try:
+                mgrs_code = self.mgrs_converter.toMGRS(lat, lon, MGRSPrecision=0)
+                # Extraire uniquement la partie tuile (ex: '31TCJ' depuis '31TCJ1234567890')
+                # Format MGRS: UTM_Zone + Bande_lettre + Colonne_lettre + 100km_square
+                # Pour Sentinel-2, on veut juste UTM_Zone + Bande + Colonne (5 caractères)
+                if len(mgrs_code) >= 5:
+                    return mgrs_code[:5]
+                return mgrs_code
+            except Exception as e:
+                print(f"Erreur lors de la conversion MGRS: {e}")
+                return None
+        else:
+            # Méthode alternative: calculer approximativement depuis les coordonnées
+            # Les tuiles Sentinel-2 MGRS sont de 110km x 110km
+            # Format: UTM_Zone (2 chiffres) + Band_letter (1 lettre) + Column_letter (1 lettre) + 100km_square (2 chiffres)
+            # Pour simplifier, on utilise juste UTM_Zone + Band + Column (5 caractères)
+            try:
+                # Calculer la zone UTM (1-60)
+                utm_zone = int((lon + 180) / 6) + 1
+                if utm_zone > 60:
+                    utm_zone = 60
+                
+                # Calculer la bande de latitude (C-X, sauf I et O)
+                lat_band = chr(ord('C') + int((lat + 80) / 8))
+                if lat_band >= 'I':
+                    lat_band = chr(ord(lat_band) + 1)
+                if lat_band >= 'O':
+                    lat_band = chr(ord(lat_band) + 1)
+                
+                # Calculer la colonne (A-Z, sauf I et O)
+                # Les colonnes sont numérotées de 1 à 60 dans chaque zone UTM
+                col_number = int((lon + 180 - (utm_zone - 1) * 6) / 6 * 10) % 24
+                col_letter = chr(ord('A') + col_number)
+                if col_letter >= 'I':
+                    col_letter = chr(ord(col_letter) + 1)
+                if col_letter >= 'O':
+                    col_letter = chr(ord(col_letter) + 1)
+                
+                return f"{utm_zone:02d}{lat_band}{col_letter}"
+            except Exception as e:
+                print(f"Erreur lors du calcul MGRS alternatif: {e}")
+                return None
+    
+    def _geometry_to_mgrs_tiles(self, geometry):
+        """
+        Calcule toutes les tuiles MGRS qui couvrent une géométrie.
+        
+        Args:
+            geometry: GEOSGeometry (Polygon, MultiPolygon, etc.)
+        
+        Returns:
+            Set d'identifiants MGRS uniques
+        """
+        tiles = set()
+        
+        if not geometry:
+            return tiles
+        
+        try:
+            # Obtenir le bbox de la géométrie
+            extent = geometry.extent  # [minx, miny, maxx, maxy]
+            minx, miny, maxx, maxy = extent
+            
+            # Échantillonner plusieurs points dans le bbox pour trouver toutes les tuiles
+            # Les tuiles MGRS font environ 110km x 110km, donc on échantillonne tous les ~50km
+            step = 0.5  # ~50km en degrés (approximatif)
+            
+            lon = minx
+            while lon <= maxx:
+                lat = miny
+                while lat <= maxy:
+                    tile_id = self._lonlat_to_mgrs(lon, lat)
+                    if tile_id:
+                        tiles.add(tile_id)
+                    lat += step
+                lon += step
+            
+            # Ajouter aussi les coins du bbox
+            for lon, lat in [(minx, miny), (maxx, miny), (minx, maxy), (maxx, maxy)]:
+                tile_id = self._lonlat_to_mgrs(lon, lat)
+                if tile_id:
+                    tiles.add(tile_id)
+            
+            # Si la géométrie est un polygone, échantillonner aussi les points du polygone
+            if hasattr(geometry, 'coords'):
+                try:
+                    coords = geometry.coords
+                    if isinstance(coords, (list, tuple)):
+                        for coord in coords:
+                            if isinstance(coord, (list, tuple)) and len(coord) >= 2:
+                                lon, lat = coord[0], coord[1]
+                                tile_id = self._lonlat_to_mgrs(lon, lat)
+                                if tile_id:
+                                    tiles.add(tile_id)
+                except Exception:
+                    pass
+        
+        except Exception as e:
+            print(f"Erreur lors du calcul des tuiles MGRS: {e}")
+        
+        return tiles
+    
+    def grouper_parcelles_par_tuile(self, parcelles, annee):
+        """
+        Groupe les parcelles par tuile MGRS.
+        
+        Args:
+            parcelles: Liste de TelepacParcelle
+            annee: Année d'analyse
+        
+        Returns:
+            Dictionnaire {tile_id: [liste des parcelles]}
+        """
+        parcelles_par_tuile = {}
+        
+        for parcelle in parcelles:
+            if not parcelle.geometry:
+                continue
+            
+            # Calculer les tuiles MGRS pour cette parcelle
+            tiles = self._geometry_to_mgrs_tiles(parcelle.geometry)
+            
+            for tile_id in tiles:
+                if tile_id not in parcelles_par_tuile:
+                    parcelles_par_tuile[tile_id] = []
+                parcelles_par_tuile[tile_id].append(parcelle)
+        
+        return parcelles_par_tuile
+    
+    def decouper_region_en_tuiles(self, zone_geometry, annee, parcelles=None):
+        """
+        Calcule les tuiles MGRS nécessaires pour une zone.
+        
+        Args:
+            zone_geometry: GEOSGeometry de la zone
+            annee: Année d'analyse
+            parcelles: Liste optionnelle de parcelles (pour calculer plus précisément)
+        
+        Returns:
+            Liste de dictionnaires avec les métadonnées des tuiles:
+            [{'tile_id': '31TCJ', 'bbox': [minx, miny, maxx, maxy], 'dates': [date1, date2, ...]}, ...]
+        """
+        tiles_data = []
+        
+        # Si des parcelles sont fournies, utiliser leur géométrie pour calculer les tuiles
+        if parcelles:
+            parcelles_par_tuile = self.grouper_parcelles_par_tuile(parcelles, annee)
+            tiles_set = set(parcelles_par_tuile.keys())
+        else:
+            # Sinon, utiliser la géométrie de la zone
+            tiles_set = self._geometry_to_mgrs_tiles(zone_geometry)
+        
+        # Pour chaque tuile, calculer le bbox et lister les dates disponibles
+        for tile_id in tiles_set:
+            # Calculer le bbox approximatif de la tuile MGRS
+            # Les tuiles MGRS Sentinel-2 font 110km x 110km
+            # On doit trouver les coordonnées depuis le tile_id
+            # Pour l'instant, on utilise le bbox de la zone/parcelles qui intersectent cette tuile
+            bbox = None
+            
+            if parcelles:
+                # Utiliser le bbox des parcelles dans cette tuile
+                parcelles_tile = parcelles_par_tuile.get(tile_id, [])
+                if parcelles_tile:
+                    # Calculer l'union des bbox des parcelles
+                    minx, miny, maxx, maxy = float('inf'), float('inf'), float('-inf'), float('-inf')
+                    for parcelle in parcelles_tile:
+                        if parcelle.geometry:
+                            extent = parcelle.geometry.extent
+                            minx = min(minx, extent[0])
+                            miny = min(miny, extent[1])
+                            maxx = max(maxx, extent[2])
+                            maxy = max(maxy, extent[3])
+                    
+                    if minx != float('inf'):
+                        bbox = [minx, miny, maxx, maxy]
+            
+            if not bbox:
+                # Utiliser le bbox de la zone
+                extent = zone_geometry.extent
+                bbox = list(extent)
+            
+            # Lister les dates disponibles pour cette tuile
+            # On utilise le service Sentinel pour lister les images
+            date_debut = date(annee, 1, 1)
+            date_fin = min(date(annee, 12, 31), date.today())
+            
+            # Créer une géométrie temporaire pour la tuile (bbox)
+            from django.contrib.gis.geos import Polygon
+            tile_geometry = Polygon.from_bbox(bbox)
+            
+            images = self.sentinel_service.lister_images_disponibles(
+                tile_geometry,
+                date_debut.strftime('%Y-%m-%d'),
+                date_fin.strftime('%Y-%m-%d'),
+                max_cloud_cover=100
+            )
+            
+            # Extraire les dates uniques et les tile_id MGRS depuis les images
+            dates_disponibles = []
+            for img in images:
+                img_date = img.get('date')
+                img_tile_id = img.get('tile_id', '')
+                
+                # Vérifier que l'image correspond à cette tuile MGRS
+                if img_tile_id and img_tile_id.startswith(tile_id[:5]):
+                    if img_date and img_date not in dates_disponibles:
+                        dates_disponibles.append(img_date)
+            
+            # Si aucune date trouvée via le catalog, utiliser une méthode alternative
+            # (télécharger par périodes hebdomadaires)
+            if not dates_disponibles:
+                # Générer des dates par période hebdomadaire
+                current_date = date_debut
+                while current_date <= date_fin:
+                    dates_disponibles.append(current_date)
+                    current_date += timedelta(days=7)
+            
+            tiles_data.append({
+                'tile_id': tile_id,
+                'bbox': bbox,
+                'dates': sorted(dates_disponibles),
+                'parcelles': parcelles_par_tuile.get(tile_id, []) if parcelles else []
+            })
+        
+        return tiles_data
+    
+    def telecharger_tuile_complete(self, tile_id, annee, resolution=10, bbox_override=None, dates_disponibles=None):
+        """
+        Télécharge une tuile MGRS complète avec toutes les bandes pour les dates spécifiées.
+        
+        Args:
+            tile_id: Identifiant MGRS de la tuile (ex: '31TCJ')
+            annee: Année d'analyse
+            resolution: Résolution en mètres (10, 20, ou 60)
+            bbox_override: Bbox personnalisé [minx, miny, maxx, maxy] (optionnel)
+            dates_disponibles: Liste de dates à télécharger (optionnel, sinon télécharge toute l'année)
+        
+        Returns:
+            Liste de dictionnaires avec les résultats:
+            [{'date': date, 'tuile_path': '/path/to/file.tif', 'bbox': [...], 'size': (w, h)}, ...]
+        """
+        if not self.sentinel_service.is_configured:
+            print(f"⚠ Sentinel Hub non configuré, impossible de télécharger la tuile {tile_id}")
+            return []
+        
+        # Calculer le bbox de la tuile si non fourni
+        if bbox_override:
+            bbox_coords = bbox_override
+        else:
+            # Utiliser un bbox approximatif pour la tuile MGRS
+            # Les tuiles MGRS Sentinel-2 font 110km x 110km
+            # On doit calculer depuis le tile_id, mais pour l'instant on utilise une approximation
+            print(f"⚠ Bbox non fourni pour la tuile {tile_id}, utilisation d'une approximation")
+            # TODO: Implémenter le calcul précis du bbox depuis tile_id
+            bbox_coords = None
+        
+        if not bbox_coords:
+            print(f"❌ Impossible de déterminer le bbox pour la tuile {tile_id}")
+            return []
+        
+        # Créer la géométrie depuis le bbox
+        from django.contrib.gis.geos import Polygon
+        tile_geometry = Polygon.from_bbox(bbox_coords)
+        
+        # Déterminer les dates à télécharger
+        if dates_disponibles:
+            dates_a_telecharger = dates_disponibles
+        else:
+            # Télécharger pour toute l'année (par périodes hebdomadaires)
+            date_debut = date(annee, 1, 1)
+            date_fin = min(date(annee, 12, 31), date.today())
+            dates_a_telecharger = []
+            current_date = date_debut
+            while current_date <= date_fin:
+                dates_a_telecharger.append(current_date)
+                current_date += timedelta(days=7)
+        
+        # Créer le répertoire de sauvegarde
+        save_dir = os.path.join(self._base_dir, tile_id, str(annee), f'{resolution}m')
+        os.makedirs(save_dir, exist_ok=True)
+        
+        resultats = []
+        
+        # Télécharger pour chaque date
+        for tile_date in dates_a_telecharger:
+            # Normaliser la date
+            if isinstance(tile_date, str):
+                try:
+                    tile_date = datetime.strptime(tile_date.split('T')[0], '%Y-%m-%d').date()
+                except:
+                    continue
+            elif isinstance(tile_date, datetime):
+                tile_date = tile_date.date()
+            
+            # Vérifier si la tuile existe déjà (réutilisation du cache)
+            # Construire le chemin directement pour éviter l'import circulaire
+            date_str = tile_date.strftime('%Y-%m-%d')
+            pattern_10m = os.path.join(self._base_dir, tile_id, str(annee), '10m', f"toutes_bandes_*{date_str}*.tif")
+            pattern_res = os.path.join(save_dir, f"toutes_bandes_{resolution}m_*{date_str}*.tif")
+            
+            import glob
+            existing_tiffs = glob.glob(pattern_10m) + glob.glob(pattern_res)
+            # Trier par date de modification (plus récent en premier)
+            if existing_tiffs:
+                existing_tiffs.sort(key=os.path.getmtime, reverse=True)
+            existing_path = existing_tiffs[0] if existing_tiffs else None
+            
+            if existing_path and os.path.exists(existing_path):
+                print(f"✅ Tuile {tile_id} pour {tile_date} existe déjà (réutilisation): {existing_path}")
+                # Lire les métadonnées depuis le fichier existant
+                try:
+                    import rasterio
+                    with rasterio.open(existing_path) as src:
+                        bbox_from_file = list(src.bounds)  # [minx, miny, maxx, maxy]
+                        size_from_file = (src.width, src.height)
+                    
+                    resultats.append({
+                        'date': tile_date,
+                        'tuile_path': existing_path,
+                        'bbox': bbox_from_file,
+                        'size': size_from_file
+                    })
+                    continue
+                except Exception as e:
+                    print(f"⚠ Erreur lors de la lecture de la tuile existante: {e}")
+                    # Si la tuile existe mais est corrompue, la télécharger à nouveau
+                    print(f"⚠ Téléchargement de la tuile {tile_id} pour {tile_date} (fichier existant corrompu)")
+            
+            # Télécharger la tuile avec toutes les bandes
+            date_debut_str = tile_date.strftime('%Y-%m-%d')
+            date_fin_str = tile_date.strftime('%Y-%m-%d')
+            
+            # Utiliser une fenêtre de ±1 jour pour le téléchargement
+            date_debut_dl = (tile_date - timedelta(days=1)).strftime('%Y-%m-%d')
+            date_fin_dl = (tile_date + timedelta(days=1)).strftime('%Y-%m-%d')
+            
+            # Nom du fichier
+            filename = f"toutes_bandes_{resolution}m_{date_debut_str}_{date_fin_str}_{tile_id}.tif"
+            save_path = os.path.join(save_dir, filename)
+            
+            print(f"📥 Téléchargement de la tuile {tile_id} pour {tile_date}...")
+            
+            # Télécharger toutes les bandes
+            resultats_bandes = self.sentinel_service.telecharger_toutes_bandes_sentinel(
+                tile_geometry,
+                date_debut_dl,
+                date_fin_dl,
+                resolution=resolution,
+                save_dir=save_dir
+            )
+            
+            # Si des bandes ont été téléchargées, créer un fichier TIFF multi-bandes
+            if resultats_bandes:
+                try:
+                    import rasterio
+                    from rasterio.transform import from_bounds
+                    
+                    # Trouver la première bande pour obtenir les dimensions
+                    first_bande = resultats_bandes[0]
+                    bbox_bande = first_bande.get('bbox')
+                    size_bande = first_bande.get('size', (0, 0))
+                    
+                    if not bbox_bande or not size_bande:
+                        print(f"⚠ Métadonnées incomplètes pour la tuile {tile_id}")
+                        continue
+                    
+                    width, height = size_bande
+                    minx, miny, maxx, maxy = bbox_bande
+                    
+                    # Créer le transform
+                    transform = from_bounds(minx, miny, maxx, maxy, width, height)
+                    
+                    # Lire toutes les bandes et les combiner
+                    bandes_data = []
+                    bandes_noms = []
+                    
+                    for resultat_bande in resultats_bandes:
+                        bande_nom = resultat_bande.get('bande')
+                        bande_path = resultat_bande.get('file_path')
+                        
+                        if not bande_path or not os.path.exists(bande_path):
+                            continue
+                        
+                        try:
+                            with rasterio.open(bande_path) as src:
+                                band_data = src.read(1)  # Lire la première bande
+                                bandes_data.append(band_data)
+                                bandes_noms.append(bande_nom)
+                        except Exception as e:
+                            print(f"⚠ Erreur lors de la lecture de la bande {bande_nom}: {e}")
+                            continue
+                    
+                    if not bandes_data:
+                        print(f"⚠ Aucune bande valide pour la tuile {tile_id}")
+                        continue
+                    
+                    # Écrire le fichier TIFF multi-bandes
+                    with rasterio.open(
+                        save_path,
+                        'w',
+                        driver='GTiff',
+                        height=height,
+                        width=width,
+                        count=len(bandes_data),
+                        dtype=bandes_data[0].dtype,
+                        crs='EPSG:4326',
+                        transform=transform,
+                        compress='lzw'
+                    ) as dst:
+                        for idx, (band_data, bande_nom) in enumerate(zip(bandes_data, bandes_noms), 1):
+                            dst.write(band_data, idx)
+                            dst.set_band_description(idx, f"{bande_nom} - {date_debut_str}")
+                    
+                    print(f"✅ Tuile {tile_id} téléchargée et sauvegardée: {save_path}")
+                    
+                    resultats.append({
+                        'date': tile_date,
+                        'tuile_path': save_path,
+                        'bbox': bbox_bande,
+                        'size': size_bande
+                    })
+                    
+                except Exception as e:
+                    print(f"❌ Erreur lors de la création de la tuile TIFF: {e}")
+                    import traceback
+                    traceback.print_exc()
+        
+        return resultats
+
+
 class CultureIdentificationService:
     """Service pour identifier les cultures à partir des données satellites"""
     
     def __init__(self):
         self.sentinel_service = SentinelHubService()
         self.telepac_service = TelepacService()
+        self.tile_download_service = TileDownloadService()
         # Service de prédiction ML (chargé à la demande)
         self._ml_predictor = None
 
@@ -1525,23 +1992,81 @@ class CultureIdentificationService:
         
         # Si des parcelles sont trouvées, on suit le chemin classique
         if parcelles_trouvees:
-            
+            # OPTIMISATION: Pré-télécharger toutes les tuiles MGRS nécessaires pour toutes les parcelles
+            # Cela réduit les appels Sentinel Hub de N (nombre de parcelles) à M (nombre de tuiles uniques)
+            parcelles_db = []
             for parcelle_data in parcelles_trouvees:
                 code_parcelle = parcelle_data['code_parcelle']
                 annee_parcelle = parcelle_data.get('annee', annee)
                 
-                # Récupérer ou créer la parcelle dans la base
                 try:
                     parcelle = TelepacParcelle.objects.get(
                         code_parcelle=code_parcelle,
                         annee=annee_parcelle
                     )
+                    parcelles_db.append(parcelle)
                 except TelepacParcelle.DoesNotExist:
-                    # Si la parcelle n'existe pas, on ne peut pas l'analyser
                     continue
-                
+            
+            # Si plusieurs parcelles, utiliser l'approche optimisée par tuiles
+            if len(parcelles_db) > 1:
+                print(f"📦 Optimisation: Pré-téléchargement des tuiles MGRS pour {len(parcelles_db)} parcelles")
+                try:
+                    # Calculer les tuiles MGRS nécessaires pour toutes les parcelles
+                    tiles_data = self.tile_download_service.decouper_region_en_tuiles(
+                        zone.geometry,
+                        annee,
+                        parcelles=parcelles_db
+                    )
+                    
+                    # Grouper les parcelles par tuile pour éviter les téléchargements redondants
+                    parcelles_par_tuile = self.tile_download_service.grouper_parcelles_par_tuile(parcelles_db, annee)
+                    
+                    print(f"📦 {len(tiles_data)} tuile(s) MGRS unique(s) nécessaires pour {len(parcelles_db)} parcelle(s)")
+                    
+                    # Télécharger les tuiles manquantes (une fois par tuile, pas par parcelle)
+                    for tile_data in tiles_data:
+                        tile_id = tile_data.get('tile_id')
+                        bbox = tile_data.get('bbox')
+                        dates_disponibles = tile_data.get('dates', [])
+                        
+                        if not tile_id or not bbox:
+                            continue
+                        
+                        # Vérifier quelles dates sont déjà téléchargées
+                        dates_a_telecharger = []
+                        for tile_date in dates_disponibles:
+                            # Vérifier si la tuile existe déjà
+                            from .services_tiles import TileService
+                            tile_service = TileService()
+                            tuile_path = tile_service.get_tile_path(tile_id, annee, tile_date, resolution=10)
+                            if not tuile_path or not os.path.exists(tuile_path):
+                                dates_a_telecharger.append(tile_date)
+                        
+                        # Télécharger uniquement les dates manquantes
+                        if dates_a_telecharger:
+                            print(f"📥 Téléchargement de {len(dates_a_telecharger)} date(s) pour la tuile {tile_id}")
+                            self.tile_download_service.telecharger_tuile_complete(
+                                tile_id,
+                                annee,
+                                resolution=10,
+                                bbox_override=bbox,
+                                dates_disponibles=dates_a_telecharger
+                            )
+                        else:
+                            print(f"✅ Tuile {tile_id} déjà téléchargée pour toutes les dates")
+                    
+                    print(f"✅ Pré-téléchargement des tuiles terminé")
+                except Exception as e:
+                    print(f"⚠ Erreur lors du pré-téléchargement des tuiles: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    print(f"⚠ Continuation avec l'analyse parcelle par parcelle (fallback)")
+            
+            # Analyser chaque parcelle (les tuiles sont maintenant disponibles)
+            for parcelle in parcelles_db:
                 # Analyser la parcelle
-                analyse = self.analyser_parcelle(parcelle, zone, annee_parcelle, force)
+                analyse = self.analyser_parcelle(parcelle, zone, annee, force)
                 if analyse:
                     analyses.append(analyse)
             
@@ -1762,18 +2287,175 @@ class CultureIdentificationService:
                 traceback.print_exc()
                 continue
 
-    def telecharger_bandes_analyse(self, analyse, periode=None, resolution=10, geometry_override=None):
+    def decouper_parcelle_depuis_tuile(self, parcelle, tuile_path, date_debut, date_fin, resolution=10):
+        """
+        Découpe une parcelle depuis une tuile MGRS téléchargée.
+        
+        Gère les cas où une parcelle chevauche plusieurs tuiles MGRS en découpant
+        uniquement la partie de la parcelle qui intersecte cette tuile spécifique.
+        
+        Args:
+            parcelle: TelepacParcelle
+            tuile_path: Chemin vers le fichier TIFF de la tuile
+            date_debut: Date de début
+            date_fin: Date de fin
+            resolution: Résolution en mètres
+        
+        Returns:
+            Liste de dictionnaires avec les bandes découpées:
+            [{'bande': 'B02', 'file_path': '/path/to/cropped.tif', 'bbox': [...], 'size': (w, h)}, ...]
+        """
+        if not parcelle or not parcelle.geometry:
+            return []
+        
+        if not os.path.exists(tuile_path):
+            print(f"⚠ Tuile introuvable: {tuile_path}")
+            return []
+        
+        try:
+            import rasterio
+            from rasterio.mask import mask
+            
+            resultats_bandes = []
+            
+            with rasterio.open(tuile_path) as src:
+                # Obtenir la géométrie de la parcelle dans le CRS de la tuile
+                parcelle_geom = parcelle.geometry
+                
+                # Vérifier si la parcelle intersecte le bbox de la tuile
+                tile_bounds = src.bounds
+                tile_bbox = GEOSGeometry.from_bbox([
+                    tile_bounds.left, tile_bounds.bottom,
+                    tile_bounds.right, tile_bounds.top
+                ], srid=4326)
+                
+                # Vérifier l'intersection
+                if not parcelle_geom.intersects(tile_bbox):
+                    print(f"⚠ Parcelle {parcelle.code_parcelle} n'intersecte pas la tuile {os.path.basename(tuile_path)}")
+                    return []
+                
+                if src.crs:
+                    # Transformer la géométrie si nécessaire
+                    try:
+                        target_srid = src.crs.to_epsg() if hasattr(src.crs, 'to_epsg') else 4326
+                        if parcelle_geom.srid != target_srid:
+                            parcelle_geom = parcelle_geom.transform(target_srid, clone=True)
+                    except Exception as e:
+                        print(f"⚠ Erreur lors de la transformation de la géométrie: {e}")
+                
+                # Convertir en GeoJSON pour rasterio
+                # Gérer les MultiPolygon en extrayant tous les polygones
+                geojson_geom = json.loads(parcelle_geom.geojson)
+                
+                # Si c'est un MultiPolygon, extraire tous les polygones
+                geometries_to_mask = []
+                if geojson_geom.get('type') == 'MultiPolygon':
+                    for polygon_coords in geojson_geom.get('coordinates', []):
+                        geometries_to_mask.append({
+                            'type': 'Polygon',
+                            'coordinates': polygon_coords
+                        })
+                else:
+                    geometries_to_mask = [geojson_geom]
+                
+                # Découper toutes les bandes
+                try:
+                    out_image, out_transform = mask(src, geometries_to_mask, crop=True, all_touched=False)
+                    
+                    # Vérifier que le découpage a produit des données valides
+                    if out_image is None or out_image.size == 0:
+                        print(f"⚠ Découpage de la parcelle {parcelle.code_parcelle} depuis la tuile n'a produit aucune donnée")
+                        return []
+                except Exception as e:
+                    print(f"⚠ Erreur lors du découpage: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    return []
+                
+                # Lire les descriptions des bandes depuis la tuile
+                bandes_noms = []
+                if src.descriptions:
+                    for desc in src.descriptions:
+                        if desc:
+                            # Format: "B02 - 2025-01-01" ou juste "B02"
+                            bande_nom = desc.split(' - ')[0].strip()
+                            bandes_noms.append(bande_nom)
+                
+                # Si pas de descriptions, utiliser les indices de bandes
+                if not bandes_noms:
+                    # Ordre standard des bandes Sentinel-2
+                    bandes_standard = ['B02', 'B03', 'B04', 'B08', 'B05', 'B06', 'B07', 'B08A', 'B11', 'B12', 'CLP', 'SCL']
+                    bandes_noms = bandes_standard[:src.count]
+                
+                # Créer un fichier temporaire pour chaque bande découpée
+                from django.conf import settings
+                save_dir = os.path.join(settings.MEDIA_ROOT, 'bandes_sentinel', str(date_debut.year))
+                os.makedirs(save_dir, exist_ok=True)
+                
+                for band_idx in range(src.count):
+                    bande_nom = bandes_noms[band_idx] if band_idx < len(bandes_noms) else f'BAND{band_idx+1}'
+                    
+                    # Extraire la bande
+                    band_data = out_image[band_idx, :, :] if len(out_image.shape) == 3 else out_image
+                    
+                    # Calculer le bbox de la parcelle découpée
+                    from rasterio.transform import xy
+                    height, width = band_data.shape
+                    minx, miny = xy(out_transform, 0, height)
+                    maxx, maxy = xy(out_transform, width, 0)
+                    bbox_parcelle = [minx, miny, maxx, maxy]
+                    
+                    # Sauvegarder la bande découpée
+                    date_str = date_debut.strftime('%Y-%m-%d') if isinstance(date_debut, date) else str(date_debut)
+                    filename = f"{bande_nom}_{resolution}m_{date_str}_{parcelle.code_parcelle}.tif"
+                    bande_path = os.path.join(save_dir, filename)
+                    
+                    with rasterio.open(
+                        bande_path,
+                        'w',
+                        driver='GTiff',
+                        height=height,
+                        width=width,
+                        count=1,
+                        dtype=band_data.dtype,
+                        crs=src.crs,
+                        transform=out_transform,
+                        compress='lzw'
+                    ) as dst:
+                        dst.write(band_data, 1)
+                        dst.set_band_description(1, bande_nom)
+                    
+                    resultats_bandes.append({
+                        'bande': bande_nom,
+                        'file_path': bande_path,
+                        'bbox': bbox_parcelle,
+                        'size': (width, height),
+                        'resolution': resolution
+                    })
+            
+            return resultats_bandes
+            
+        except Exception as e:
+            print(f"❌ Erreur lors du découpage de la parcelle depuis la tuile: {e}")
+            import traceback
+            traceback.print_exc()
+            return []
+    
+    def telecharger_bandes_analyse(self, analyse, periode=None, resolution=10, geometry_override=None, utiliser_tuiles_mgrs=True):
         """
         Télécharge toutes les bandes spectrales Sentinel Hub pour une analyse
         Récupère toutes les images disponibles pour l'année de l'analyse
         
-        IMPORTANT: Les tuiles doivent TOUJOURS avoir la forme de la parcelle, jamais de la zone.
+        NOUVELLE APPROCHE: Utilise les tuiles MGRS pour optimiser les téléchargements.
+        Si utiliser_tuiles_mgrs=True, essaie d'utiliser les tuiles MGRS existantes ou télécharge
+        des tuiles complètes, puis découpe la parcelle depuis ces tuiles.
         
         Args:
             analyse: AnalyseCulture à traiter
             periode: Paramètre ignoré (conservé pour compatibilité)
             resolution: Résolution en mètres (10, 20, ou 60)
             geometry_override: Géométrie à utiliser pour le téléchargement (ex: parcelle n-1)
+            utiliser_tuiles_mgrs: Si True, utilise l'approche optimisée par tuiles MGRS
         """
         parcelle = analyse.parcelle if hasattr(analyse, 'parcelle') else None
         
@@ -1806,6 +2488,199 @@ class CultureIdentificationService:
             print(f"⚠️ Impossible de télécharger les bandes: aucune géométrie disponible pour l'analyse {analyse.id if analyse else 'None'}")
             return []
         annee = analyse.annee
+        
+        # NOUVELLE APPROCHE: Utiliser les tuiles MGRS si activé
+        if utiliser_tuiles_mgrs:
+            try:
+                # S'assurer que l'analyse est sauvegardée dans la DB avant de commencer
+                if analyse.pk is None:
+                    print(f"⚠ Analyse non sauvegardée, sauvegarde avant le téléchargement des tuiles")
+                    analyse.save()
+                else:
+                    # Vérifier que l'analyse existe toujours dans la DB
+                    try:
+                        AnalyseCulture.objects.get(pk=analyse.pk)
+                    except AnalyseCulture.DoesNotExist:
+                        print(f"⚠ Analyse {analyse.pk} n'existe plus dans la DB, impossible de télécharger les bandes")
+                        return []
+                
+                # Calculer les tuiles MGRS pour cette parcelle
+                parcelles_par_tuile = self.tile_download_service.grouper_parcelles_par_tuile([parcelle], annee)
+                
+                if parcelles_par_tuile:
+                    print(f"📦 Utilisation de l'approche tuiles MGRS pour la parcelle {parcelle.code_parcelle}")
+                    print(f"📦 Parcelle couvre {len(parcelles_par_tuile)} tuile(s) MGRS: {list(parcelles_par_tuile.keys())}")
+                    bandes_telechargees = []
+                    
+                    # Vérifier d'abord si des tuiles existent déjà qui couvrent la parcelle
+                    from .services_tiles import TileService
+                    tile_service = TileService()
+                    
+                    # Pour chaque tuile MGRS couvrant la parcelle
+                    for tile_id, parcelles_tile in parcelles_par_tuile.items():
+                        # Calculer le bbox de la tuile depuis les parcelles
+                        bbox_tuile = None
+                        if parcelles_tile:
+                            minx, miny, maxx, maxy = float('inf'), float('inf'), float('-inf'), float('-inf')
+                            for p in parcelles_tile:
+                                if p.geometry:
+                                    extent = p.geometry.extent
+                                    minx = min(minx, extent[0])
+                                    miny = min(miny, extent[1])
+                                    maxx = max(maxx, extent[2])
+                                    maxy = max(maxy, extent[3])
+                            
+                            if minx != float('inf'):
+                                bbox_tuile = [minx, miny, maxx, maxy]
+                        
+                        if not bbox_tuile:
+                            continue
+                        
+                        # Déterminer les dates à télécharger
+                        date_debut_annee = date(annee, 1, 1)
+                        date_fin_annee = min(date(annee, 12, 31), date.today())
+                        
+                        # Lister les images disponibles pour cette tuile
+                        from django.contrib.gis.geos import Polygon
+                        tile_geometry = Polygon.from_bbox(bbox_tuile)
+                        images = self.sentinel_service.lister_images_disponibles(
+                            tile_geometry,
+                            date_debut_annee.strftime('%Y-%m-%d'),
+                            date_fin_annee.strftime('%Y-%m-%d'),
+                            max_cloud_cover=100
+                        )
+                        
+                        dates_disponibles = [img.get('date') for img in images if img.get('date')]
+                        if not dates_disponibles:
+                            # Utiliser des périodes hebdomadaires
+                            current_date = date_debut_annee
+                            dates_disponibles = []
+                            while current_date <= date_fin_annee:
+                                dates_disponibles.append(current_date)
+                                current_date += timedelta(days=7)
+                        
+                        # Vérifier quelles tuiles existent déjà
+                        tuiles_existantes = []
+                        dates_a_telecharger = []
+                        
+                        for tile_date in dates_disponibles:
+                            # Convertir la date si nécessaire
+                            if isinstance(tile_date, str):
+                                try:
+                                    tile_date = datetime.strptime(tile_date.split('T')[0], '%Y-%m-%d').date()
+                                except:
+                                    continue
+                            elif isinstance(tile_date, datetime):
+                                tile_date = tile_date.date()
+                            
+                            tuile_path = tile_service.get_tile_path(tile_id, annee, tile_date, resolution=resolution)
+                            if tuile_path and os.path.exists(tuile_path):
+                                tuiles_existantes.append({
+                                    'date': tile_date,
+                                    'tuile_path': tuile_path
+                                })
+                            else:
+                                dates_a_telecharger.append(tile_date)
+                        
+                        # Réutiliser les tuiles existantes
+                        for tuile_existante in tuiles_existantes:
+                            tuile_path = tuile_existante['tuile_path']
+                            tile_date = tuile_existante['date']
+                            
+                            print(f"✅ Réutilisation de la tuile existante {tile_id} pour {tile_date}")
+                            
+                            # Découper la parcelle depuis la tuile existante
+                            bandes_decoupees = self.decouper_parcelle_depuis_tuile(
+                                parcelle,
+                                tuile_path,
+                                tile_date,
+                                tile_date,
+                                resolution=resolution
+                            )
+                            
+                            # Créer les enregistrements BandeSentinel
+                            for resultat_bande in bandes_decoupees:
+                                if resultat_bande.get('bande') == 'ALL':
+                                    continue
+                                
+                                bande = self._creer_bande_sentinel(
+                                    analyse, parcelle, resultat_bande, tile_date, tile_date, resolution,
+                                    metadata_extra={
+                                        'tile_id': tile_id,
+                                        'source': 'tile_mgrs'
+                                    },
+                                    geometry=parcelle.geometry
+                                )
+                                if bande:
+                                    bandes_telechargees.append(bande)
+                        
+                        # Télécharger uniquement les dates manquantes
+                        if dates_a_telecharger:
+                            print(f"📥 Téléchargement de {len(dates_a_telecharger)} date(s) manquante(s) pour la tuile {tile_id}")
+                            tuiles_resultats = self.tile_download_service.telecharger_tuile_complete(
+                                tile_id,
+                                annee,
+                                resolution=resolution,
+                                bbox_override=bbox_tuile,
+                                dates_disponibles=dates_a_telecharger
+                            )
+                            
+                            # Découper la parcelle depuis chaque tuile téléchargée
+                            for tuile_resultat in tuiles_resultats:
+                                tuile_path = tuile_resultat.get('tuile_path')
+                                tile_date = tuile_resultat.get('date')
+                                
+                                if not tuile_path or not os.path.exists(tuile_path):
+                                    continue
+                                
+                                # Découper la parcelle depuis la tuile
+                                bandes_decoupees = self.decouper_parcelle_depuis_tuile(
+                                    parcelle,
+                                    tuile_path,
+                                    tile_date,
+                                    tile_date,
+                                    resolution=resolution
+                                )
+                                
+                                # Créer les enregistrements BandeSentinel
+                                for resultat_bande in bandes_decoupees:
+                                    if resultat_bande.get('bande') == 'ALL':
+                                        continue
+                                    
+                                    bande = self._creer_bande_sentinel(
+                                        analyse, parcelle, resultat_bande, tile_date, tile_date, resolution,
+                                        metadata_extra={
+                                            'tile_id': tile_id,
+                                            'source': 'tile_mgrs'
+                                        },
+                                        geometry=parcelle.geometry
+                                    )
+                                    if bande:
+                                        bandes_telechargees.append(bande)
+                    
+                    # Générer les indices après avoir téléchargé les bandes
+                    if bandes_telechargees:
+                        dates_uniques = set()
+                        for bande in bandes_telechargees:
+                            dates_uniques.add((bande.date_debut, bande.date_fin))
+                        
+                        for date_deb, date_fin in dates_uniques:
+                            self._generer_indices_pour_date(analyse, date_deb, date_fin, resolution)
+                        
+                        print(f"✅ {len(bandes_telechargees)} bande(s) téléchargée(s) depuis les tuiles MGRS")
+                        return bandes_telechargees
+                    else:
+                        print(f"⚠ Aucune bande téléchargée depuis les tuiles MGRS, fallback vers l'ancienne méthode")
+                else:
+                    print(f"⚠ Impossible de calculer les tuiles MGRS, fallback vers l'ancienne méthode")
+            except Exception as e:
+                print(f"⚠ Erreur lors de l'utilisation des tuiles MGRS: {e}")
+                import traceback
+                traceback.print_exc()
+                print(f"⚠ Fallback vers l'ancienne méthode de téléchargement")
+        
+        # ANCIENNE MÉTHODE (fallback): Téléchargement direct par parcelle
+        print(f"📥 Utilisation de l'ancienne méthode de téléchargement pour la parcelle {parcelle.code_parcelle}")
         
         # Définir la période pour l'année, plafonnée à aujourd'hui pour couvrir jusqu'à la date courante
         date_debut_annee = date(annee, 1, 1)
@@ -1980,6 +2855,23 @@ class CultureIdentificationService:
             BandeSentinel ou None en cas d'erreur
         """
         try:
+            # Vérifier que l'analyse existe et est sauvegardée dans la DB
+            if not analyse:
+                print(f"⚠ Analyse manquante, impossible de créer la bande")
+                return None
+            
+            # S'assurer que l'analyse est sauvegardée dans la DB
+            if analyse.pk is None:
+                print(f"⚠ Analyse non sauvegardée, sauvegarde avant de créer la bande")
+                analyse.save()
+            
+            # Vérifier que l'analyse existe toujours dans la DB (peut avoir été supprimée)
+            try:
+                AnalyseCulture.objects.get(pk=analyse.pk)
+            except AnalyseCulture.DoesNotExist:
+                print(f"⚠ Analyse {analyse.pk} n'existe plus dans la DB, impossible de créer la bande")
+                return None
+            
             nom_bande = resultat_bande['bande']
             
             # Convertir datetime en date si nécessaire
@@ -2548,7 +3440,15 @@ class CultureIdentificationService:
             IndiceSentinel créé ou None en cas d'erreur
         """
         try:
-            from ml.utils.agronomic_indices import calculate_all_indices
+            # Importer le module de calcul des indices
+            try:
+                from ml.utils.agronomic_indices import calculate_all_indices
+            except ImportError as e:
+                print(f"⚠️ Erreur lors de l'import du module ml.utils.agronomic_indices: {e}")
+                print(f"⚠️ Le module ml/utils/agronomic_indices.py doit exister dans le projet")
+                print(f"⚠️ Vérifiez que le répertoire ml/utils/ existe et contient agronomic_indices.py")
+                print(f"⚠️ Si vous utilisez Docker, vous devrez peut-être reconstruire l'image")
+                return None
             
             # Vérifier si les indices existent déjà
             indice_existant = IndiceSentinel.objects.filter(

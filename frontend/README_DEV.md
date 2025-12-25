@@ -52,3 +52,4 @@ Vérifiez que le service `web` (Django) est démarré :
 docker compose ps web
 ```
 
+

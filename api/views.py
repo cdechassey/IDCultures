@@ -808,6 +808,20 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
                     status=status.HTTP_404_NOT_FOUND
                 )
             
+            # Vérifier si le fichier est un TIFF en essayant de l'ouvrir avec rasterio
+            is_tiff_file = file_path.lower().endswith(('.tif', '.tiff'))
+            if is_tiff_file:
+                try:
+                    # Tester si c'est un TIFF valide avec rasterio
+                    with rasterio.open(file_path) as test_src:
+                        use_tiff = True
+                except Exception:
+                    # Si rasterio ne peut pas l'ouvrir, ce n'est pas un TIFF valide
+                    use_tiff = False
+                    # Essayer le PNG en fallback
+                    if os.path.exists(png_path):
+                        file_path = png_path
+            
             if use_tiff:
                 # Lire depuis TIFF multi-bandes (comme pour les indices)
                 with rasterio.open(file_path) as src:
@@ -1067,7 +1081,17 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
                     status=status.HTTP_404_NOT_FOUND
                 )
             
+            # Vérifier si c'est vraiment un TIFF en essayant de l'ouvrir avec rasterio
+            is_tiff_valid = False
             if is_tiff:
+                try:
+                    # Tester si c'est un TIFF valide
+                    with rasterio.open(file_path) as test_src:
+                        is_tiff_valid = True
+                except Exception:
+                    is_tiff_valid = False
+            
+            if is_tiff_valid:
                 # Lire depuis TIFF multi-bandes avec rasterio
                 with rasterio.open(file_path) as src:
                     # Trouver l'index de la bande
@@ -1105,12 +1129,19 @@ class BandeSentinelViewSet(viewsets.ReadOnlyModelViewSet):
                     img_array = band_data.astype(np.float32)
                     height, width = img_array.shape
             else:
-                # Lire depuis PNG (rétrocompatibilité)
-                img = Image.open(file_path)
-                if img.mode != 'L':
-                    img = img.convert('L')
-                img_array = np.array(img, dtype=np.float32)
-                height, width = img_array.shape
+                # Lire depuis PNG (rétrocompatibilité) - seulement si ce n'est pas un TIFF
+                if not is_tiff:
+                    img = Image.open(file_path)
+                    if img.mode != 'L':
+                        img = img.convert('L')
+                    img_array = np.array(img, dtype=np.float32)
+                    height, width = img_array.shape
+                else:
+                    # Si c'est un TIFF mais qu'on ne peut pas l'ouvrir, erreur
+                    return Response(
+                        {'error': f'Impossible d\'ouvrir le fichier TIFF: {file_path}. Le fichier peut être corrompu.'},
+                        status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                    )
             
             # Récupérer la géométrie de la parcelle pour créer un masque
             parcelle = bande.analyse.parcelle if hasattr(bande, 'analyse') and bande.analyse else None

@@ -35,3 +35,4 @@ Modification de `api/tasks.py` pour permettre la Phase 2 même si la Phase 1 a p
 2. Vérifier que les analyses et bandes sont créées en base
 3. Si l'erreur "Profile default-profile not found" persiste, investiguer la configuration Sentinel Hub
 
+

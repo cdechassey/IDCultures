@@ -288,3 +288,4 @@ class TileDisplayService:
             empty_tile.save(response, format='PNG')
             return response
 
+

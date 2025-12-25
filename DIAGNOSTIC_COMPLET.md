@@ -89,3 +89,4 @@ if not parcelles_ids:
 - `diagnostic_parcelles_zones.py` : Vérifie les parcelles et zones
 - `verifier_chevauchement_tuiles_parcelles.py` : Vérifie le chevauchement géographique
 
+
