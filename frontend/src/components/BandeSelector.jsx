@@ -2,18 +2,14 @@ import React, { useMemo } from 'react'
 import './BandeSelector.css'
 
 const BandeSelector = ({ bandes, selectedBande, onBandeChange, selectedDate }) => {
-  // Extraire toutes les bandes disponibles pour la date sélectionnée
+  // Extraire toutes les bandes disponibles
+  // Les bandes sont déjà filtrées par date depuis l'API optimisée
   const availableBandes = useMemo(() => {
-    if (!bandes || bandes.length === 0 || !selectedDate) return []
-    
-    // Filtrer les bandes pour la date sélectionnée
-    const bandesForDate = bandes.filter(bande => {
-      return bande.date_debut === selectedDate
-    })
+    if (!bandes || bandes.length === 0) return []
     
     // Extraire les noms de bandes uniques
     const bandesSet = new Set()
-    bandesForDate.forEach(bande => {
+    bandes.forEach(bande => {
       if (bande.nom_bande) {
         bandesSet.add(bande.nom_bande)
       }
@@ -29,13 +25,21 @@ const BandeSelector = ({ bandes, selectedBande, onBandeChange, selectedDate }) =
       if (indexB !== -1) return 1
       return a.localeCompare(b)
     })
-  }, [bandes, selectedDate])
+  }, [bandes])
 
   // Trouver l'index de la bande actuelle
   const currentIndex = useMemo(() => {
     if (!selectedBande || availableBandes.length === 0) return -1
     return availableBandes.indexOf(selectedBande)
   }, [selectedBande, availableBandes])
+
+  // Initialiser la bande sélectionnée si aucune n'est sélectionnée
+  // IMPORTANT: Ce hook doit être appelé AVANT tout return conditionnel
+  React.useEffect(() => {
+    if (availableBandes.length > 0 && !selectedBande) {
+      onBandeChange(availableBandes[0])
+    }
+  }, [availableBandes, selectedBande, onBandeChange])
 
   // Navigation vers la bande précédente
   const goToPrevious = () => {
@@ -68,13 +72,6 @@ const BandeSelector = ({ bandes, selectedBande, onBandeChange, selectedDate }) =
   if (availableBandes.length === 0) {
     return null
   }
-
-  // Initialiser la bande sélectionnée si aucune n'est sélectionnée
-  React.useEffect(() => {
-    if (availableBandes.length > 0 && !selectedBande) {
-      onBandeChange(availableBandes[0])
-    }
-  }, [availableBandes, selectedBande, onBandeChange])
 
   return (
     <div className="bande-selector">

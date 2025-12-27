@@ -2,11 +2,17 @@ import React, { useState, useMemo } from 'react'
 import CalendarView from './CalendarView'
 import './DateSelector.css'
 
-const DateSelector = ({ bandes, selectedDate, onDateChange }) => {
+const DateSelector = ({ bandes, selectedDate, onDateChange, availableDatesList }) => {
   const [showCalendar, setShowCalendar] = useState(false)
 
-  // Extraire toutes les dates uniques des bandes
+  // Extraire toutes les dates uniques des bandes ou utiliser availableDatesList
   const availableDates = useMemo(() => {
+    // Priorité: utiliser availableDatesList si fourni (depuis l'API optimisée)
+    if (availableDatesList && availableDatesList.length > 0) {
+      return availableDatesList.map(dateStr => new Date(dateStr))
+    }
+    
+    // Fallback: extraire depuis les bandes (pour compatibilité)
     if (!bandes || bandes.length === 0) return []
     
     const datesSet = new Set()
@@ -18,7 +24,7 @@ const DateSelector = ({ bandes, selectedDate, onDateChange }) => {
     
     // Trier les dates
     return Array.from(datesSet).sort().map(dateStr => new Date(dateStr))
-  }, [bandes])
+  }, [bandes, availableDatesList])
 
   // Trouver l'index de la date actuelle
   const currentIndex = useMemo(() => {
@@ -81,14 +87,7 @@ const DateSelector = ({ bandes, selectedDate, onDateChange }) => {
     })
   }
 
-  // Utiliser window.console pour forcer l'affichage
-  window.console.log('📅 DateSelector render:', {
-    bandesLength: bandes?.length || 0,
-    availableDatesLength: availableDates.length,
-    selectedDate,
-    currentIndex,
-    bandes: bandes?.slice(0, 2) // Afficher les 2 premières bandes pour debug
-  })
+  // Logs désactivés pour la performance
 
   // Toujours afficher le sélecteur, même s'il n'y a pas de dates (pour le débogage)
   if (availableDates.length === 0) {

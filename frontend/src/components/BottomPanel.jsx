@@ -203,9 +203,9 @@ const BottomPanel = ({
                               </div>
                               <div className="item-info">
                                 <span>Culture: {analyse.libelle_culture || 'Non identifié'}</span>
-                                <span>Bandes: {analyse.bandes?.length || 0}</span>
+                                <span>Bandes: {analyse.bandes_count || analyse.bandes?.length || 0}</span>
                               </div>
-                              {analyse.bandes && analyse.bandes.length >= 3 && (
+                              {(analyse.bandes_count >= 3 || (analyse.bandes && analyse.bandes.length >= 3)) && (
                                 <button
                                   className="ml-btn-small"
                                   onClick={(e) => {

@@ -79,35 +79,40 @@ class ZoneAnalyseSerializer(serializers.ModelSerializer):
         return _geometry_to_dict(obj.geometry)
 
     def get_analyses_parcelles(self, obj):
-        # Éviter la récursion en utilisant un serializer simplifié
-        analyses = obj.analyses_parcelles.all()
+        # OPTIMISATION: Ne charger les bandes que si explicitement demandé
         request = self.context.get('request')
+        include_bandes = request and request.query_params.get('include_bandes', 'false').lower() == 'true'
+        
+        analyses = obj.analyses_parcelles.all()
         
         result = []
         for a in analyses:
-            # Récupérer les bandes pour cette analyse
-            bandes = a.bandes.all()
+            # OPTIMISATION: Ne charger que le compte de bandes par défaut
+            bandes_count = a.bandes.count() if not include_bandes else None
             bandes_data = []
-            request = self.context.get('request')
-            for b in bandes:
-                fichier_url = None
-                if b.fichier:
-                    if request:
-                        fichier_url = request.build_absolute_uri(b.fichier.url)
-                    else:
-                        fichier_url = b.fichier.url
-                
-                bandes_data.append({
-                    'id': b.id,
-                    'nom_bande': b.nom_bande,
-                    'date_debut': b.date_debut.isoformat() if b.date_debut else None,
-                    'date_fin': b.date_fin.isoformat() if b.date_fin else None,
-                    'metadata': b.metadata,
-                    'resolution': b.resolution,
-                    'fichier': fichier_url,
-                    'fichier_path': b.fichier.name if b.fichier else None,
-                    'created_at': b.created_at.isoformat() if b.created_at else None
-                })
+            
+            # Charger les bandes seulement si demandé
+            if include_bandes:
+                bandes = a.bandes.all()
+                for b in bandes:
+                    fichier_url = None
+                    if b.fichier:
+                        if request:
+                            fichier_url = request.build_absolute_uri(b.fichier.url)
+                        else:
+                            fichier_url = b.fichier.url
+                    
+                    bandes_data.append({
+                        'id': b.id,
+                        'nom_bande': b.nom_bande,
+                        'date_debut': b.date_debut.isoformat() if b.date_debut else None,
+                        'date_fin': b.date_fin.isoformat() if b.date_fin else None,
+                        'metadata': b.metadata,
+                        'resolution': b.resolution,
+                        'fichier': fichier_url,
+                        'fichier_path': b.fichier.name if b.fichier else None,
+                        'created_at': b.created_at.isoformat() if b.created_at else None
+                    })
             
             result.append({
                 'id': a.id,
@@ -121,7 +126,8 @@ class ZoneAnalyseSerializer(serializers.ModelSerializer):
                 'code_culture': a.code_culture,
                 'confiance': a.confiance,
                 'probable': bool((a.donnees_sentinel or {}).get('probable', False)),
-                'bandes': bandes_data,
+                'bandes': bandes_data if include_bandes else None,
+                'bandes_count': bandes_count,
                 'created_at': a.created_at.isoformat() if a.created_at else None
             })
         

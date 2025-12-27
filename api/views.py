@@ -35,6 +35,7 @@ from .utils import get_reference_year, get_years_window
 class TelepacParcelleViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = TelepacParcelle.objects.all()
     serializer_class = TelepacParcelleSerializer
+    pagination_class = None  # Désactiver la pagination par défaut, mais on peut l'activer si nécessaire
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -42,6 +43,7 @@ class TelepacParcelleViewSet(viewsets.ReadOnlyModelViewSet):
         code_culture = self.request.query_params.get('code_culture')
         zone_id = self.request.query_params.get('zone_id')
         
+        # OPTIMISATION: Limiter les résultats si pas de filtre spécifique
         if annee:
             queryset = queryset.filter(annee=annee)
         if code_culture:
@@ -52,6 +54,9 @@ class TelepacParcelleViewSet(viewsets.ReadOnlyModelViewSet):
                 queryset = queryset.filter(geometry__intersects=zone.geometry)
             except ZoneAnalyse.DoesNotExist:
                 queryset = queryset.none()
+        else:
+            # OPTIMISATION: Si pas de zone_id, limiter à 1000 résultats max
+            queryset = queryset[:1000]
         
         return queryset
     
@@ -500,6 +505,344 @@ class AnalyseCultureViewSet(viewsets.ReadOnlyModelViewSet):
             'par_culture': stats_culture,
             'par_annee': stats_annee,
         }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'])
+    def dates_disponibles(self, request):
+        """
+        Retourne toutes les dates disponibles avec des bandes et/ou indices.
+        Utile pour le frontend pour savoir quelles dates charger.
+        
+        Paramètres:
+        - zone_id: ID de la zone (optionnel)
+        - analyse_id: ID de l'analyse (optionnel)
+        - resolution: Résolution en mètres (optionnel)
+        - annee: Année (optionnel)
+        
+        Retourne:
+        {
+            'dates': [
+                {
+                    'date': 'YYYY-MM-DD',
+                    'nb_bandes': int,
+                    'nb_indices': int,
+                    'bandes_par_analyse': {analyse_id: count, ...},
+                    'indices_par_analyse': {analyse_id: count, ...}
+                },
+                ...
+            ],
+            'total_dates': int
+        }
+        """
+        zone_id = request.query_params.get('zone_id')
+        analyse_id = request.query_params.get('analyse_id')
+        resolution = request.query_params.get('resolution')
+        annee = request.query_params.get('annee')
+        
+        try:
+            from datetime import datetime
+            from django.db.models import Count
+            
+            # Filtrer les analyses
+            analyses_query = AnalyseCulture.objects.all()
+            
+            if analyse_id:
+                analyses_query = analyses_query.filter(id=analyse_id)
+            elif zone_id:
+                analyses_query = analyses_query.filter(zone_id=zone_id)
+            
+            if annee:
+                try:
+                    annee_int = int(annee)
+                    analyses_query = analyses_query.filter(annee=annee_int)
+                except ValueError:
+                    pass
+            
+            analyses_ids = list(analyses_query.values_list('id', flat=True))
+            
+            if not analyses_ids:
+                return Response({
+                    'dates': [],
+                    'total_dates': 0
+                })
+            
+            # Récupérer toutes les dates uniques avec des bandes
+            bandes_dates = BandeSentinel.objects.filter(
+                analyse_id__in=analyses_ids
+            ).values('date_debut').annotate(
+                count=Count('id')
+            ).order_by('date_debut')
+            
+            if resolution:
+                try:
+                    resolution_int = int(resolution)
+                    bandes_dates = bandes_dates.filter(resolution=resolution_int)
+                except ValueError:
+                    pass
+            
+            # Récupérer toutes les dates uniques avec des indices
+            indices_dates = IndiceSentinel.objects.filter(
+                analyse_id__in=analyses_ids
+            ).values('date_debut').annotate(
+                count=Count('id')
+            ).order_by('date_debut')
+            
+            if resolution:
+                try:
+                    resolution_int = int(resolution)
+                    indices_dates = indices_dates.filter(resolution=resolution_int)
+                except ValueError:
+                    pass
+            
+            # Combiner les dates
+            dates_dict = {}
+            
+            for item in bandes_dates:
+                date_str = item['date_debut'].isoformat() if item['date_debut'] else None
+                if date_str:
+                    if date_str not in dates_dict:
+                        dates_dict[date_str] = {
+                            'date': date_str,
+                            'nb_bandes': 0,
+                            'nb_indices': 0,
+                            'bandes_par_analyse': {},
+                            'indices_par_analyse': {}
+                        }
+                    dates_dict[date_str]['nb_bandes'] = item['count']
+            
+            for item in indices_dates:
+                date_str = item['date_debut'].isoformat() if item['date_debut'] else None
+                if date_str:
+                    if date_str not in dates_dict:
+                        dates_dict[date_str] = {
+                            'date': date_str,
+                            'nb_bandes': 0,
+                            'nb_indices': 0,
+                            'bandes_par_analyse': {},
+                            'indices_par_analyse': {}
+                        }
+                    dates_dict[date_str]['nb_indices'] = item['count']
+            
+            # Compter par analyse pour chaque date
+            for date_str in dates_dict.keys():
+                date_obj = datetime.strptime(date_str, '%Y-%m-%d').date()
+                
+                # Compter les bandes par analyse pour cette date
+                bandes_par_analyse = BandeSentinel.objects.filter(
+                    analyse_id__in=analyses_ids,
+                    date_debut=date_obj
+                ).values('analyse_id').annotate(count=Count('id'))
+                
+                if resolution:
+                    try:
+                        resolution_int = int(resolution)
+                        bandes_par_analyse = bandes_par_analyse.filter(resolution=resolution_int)
+                    except ValueError:
+                        pass
+                
+                dates_dict[date_str]['bandes_par_analyse'] = {
+                    str(item['analyse_id']): item['count']
+                    for item in bandes_par_analyse
+                }
+                
+                # Compter les indices par analyse pour cette date
+                indices_par_analyse = IndiceSentinel.objects.filter(
+                    analyse_id__in=analyses_ids,
+                    date_debut=date_obj
+                ).values('analyse_id').annotate(count=Count('id'))
+                
+                if resolution:
+                    try:
+                        resolution_int = int(resolution)
+                        indices_par_analyse = indices_par_analyse.filter(resolution=resolution_int)
+                    except ValueError:
+                        pass
+                
+                dates_dict[date_str]['indices_par_analyse'] = {
+                    str(item['analyse_id']): item['count']
+                    for item in indices_par_analyse
+                }
+            
+            dates_list = sorted(dates_dict.values(), key=lambda x: x['date'])
+            
+            return Response({
+                'dates': dates_list,
+                'total_dates': len(dates_list)
+            })
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {'error': f'Erreur lors de la récupération des dates: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+    @action(detail=False, methods=['get'])
+    def bandes_et_indices_par_date(self, request):
+        """
+        Retourne toutes les bandes et indices disponibles pour une date donnée.
+        Optimisé pour réduire le nombre d'appels API depuis le frontend.
+        
+        Paramètres:
+        - date_debut: Date au format YYYY-MM-DD (requis)
+        - zone_id: ID de la zone (optionnel, filtre les analyses par zone)
+        - analyse_id: ID de l'analyse (optionnel, filtre pour une analyse spécifique)
+        - resolution: Résolution en mètres (optionnel, filtre par résolution)
+        
+        Retourne:
+        {
+            'date': 'YYYY-MM-DD',
+            'bandes': [
+                {
+                    'id': int,
+                    'nom_bande': str,
+                    'analyse_id': int,
+                    'parcelle_id': int,
+                    'resolution': int,
+                    'bbox': [minx, miny, maxx, maxy],
+                    'image_url': str,
+                    'metadata_url': str,
+                    'histogram_url': str
+                },
+                ...
+            ],
+            'indices': [
+                {
+                    'id': int,
+                    'analyse_id': int,
+                    'parcelle_id': int,
+                    'resolution': int,
+                    'bbox': [minx, miny, maxx, maxy],
+                    'indices_disponibles': [str, ...],
+                    'image_url_template': str
+                },
+                ...
+            ],
+            'total_bandes': int,
+            'total_indices': int
+        }
+        """
+        from datetime import datetime
+        
+        date_debut_str = request.query_params.get('date_debut')
+        zone_id = request.query_params.get('zone_id')
+        analyse_id = request.query_params.get('analyse_id')
+        resolution = request.query_params.get('resolution')
+        
+        if not date_debut_str:
+            return Response(
+                {'error': 'Le paramètre date_debut est requis (format: YYYY-MM-DD)'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        try:
+            date_debut = datetime.strptime(date_debut_str, '%Y-%m-%d').date()
+        except ValueError:
+            return Response(
+                {'error': 'Format de date invalide. Utilisez YYYY-MM-DD'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        try:
+            # Filtrer les analyses selon les paramètres
+            analyses_query = AnalyseCulture.objects.all()
+            
+            if analyse_id:
+                analyses_query = analyses_query.filter(id=analyse_id)
+            elif zone_id:
+                analyses_query = analyses_query.filter(zone_id=zone_id)
+            
+            analyses_ids = list(analyses_query.values_list('id', flat=True))
+            
+            if not analyses_ids:
+                return Response({
+                    'date': date_debut_str,
+                    'bandes': [],
+                    'indices': [],
+                    'total_bandes': 0,
+                    'total_indices': 0
+                })
+            
+            # Récupérer toutes les bandes pour cette date et ces analyses
+            bandes_query = BandeSentinel.objects.filter(
+                analyse_id__in=analyses_ids,
+                date_debut=date_debut
+            )
+            
+            if resolution:
+                try:
+                    resolution_int = int(resolution)
+                    bandes_query = bandes_query.filter(resolution=resolution_int)
+                except ValueError:
+                    pass
+            
+            # Récupérer toutes les indices pour cette date et ces analyses
+            indices_query = IndiceSentinel.objects.filter(
+                analyse_id__in=analyses_ids,
+                date_debut=date_debut
+            )
+            
+            if resolution:
+                try:
+                    resolution_int = int(resolution)
+                    indices_query = indices_query.filter(resolution=resolution_int)
+                except ValueError:
+                    pass
+            
+            # Construire la réponse pour les bandes
+            bandes_data = []
+            for bande in bandes_query.select_related('analyse', 'analyse__parcelle'):
+                metadata = bande.metadata or {}
+                bbox = metadata.get('bbox', [])
+                
+                bandes_data.append({
+                    'id': bande.id,
+                    'nom_bande': bande.nom_bande,
+                    'analyse_id': bande.analyse_id,
+                    'parcelle_id': bande.analyse.parcelle_id if bande.analyse and bande.analyse.parcelle else None,
+                    'parcelle_code': bande.analyse.parcelle.code_parcelle if bande.analyse and bande.analyse.parcelle else None,
+                    'resolution': bande.resolution,
+                    'bbox': bbox,
+                    'image_url': request.build_absolute_uri(f'/api/bandes/{bande.id}/image/') if bande.fichier else None,
+                    'metadata_url': request.build_absolute_uri(f'/api/bandes/{bande.id}/metadata/'),
+                    'histogram_url': request.build_absolute_uri(f'/api/bandes/{bande.id}/histogram/')
+                })
+            
+            # Construire la réponse pour les indices
+            indices_data = []
+            for indice in indices_query.select_related('analyse', 'analyse__parcelle'):
+                metadata = indice.metadata or {}
+                indices_disponibles = metadata.get('indices', [])
+                bbox = metadata.get('bbox', [])
+                
+                indices_data.append({
+                    'id': indice.id,
+                    'analyse_id': indice.analyse_id,
+                    'parcelle_id': indice.analyse.parcelle_id if indice.analyse and indice.analyse.parcelle else None,
+                    'parcelle_code': indice.analyse.parcelle.code_parcelle if indice.analyse and indice.analyse.parcelle else None,
+                    'resolution': indice.resolution,
+                    'date_debut': indice.date_debut.isoformat() if indice.date_debut else date_debut_str,
+                    'date_fin': indice.date_fin.isoformat() if indice.date_fin else None,
+                    'bbox': bbox,
+                    'indices_disponibles': indices_disponibles,
+                    'image_url_template': request.build_absolute_uri(f'/api/indices/{indice.id}/image/?indice={{indice}}') if indice.fichier else None
+                })
+            
+            return Response({
+                'date': date_debut_str,
+                'bandes': bandes_data,
+                'indices': indices_data,
+                'total_bandes': len(bandes_data),
+                'total_indices': len(indices_data)
+            })
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {'error': f'Erreur lors de la récupération des données: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
 
     @action(detail=False, methods=['post'])
     def train_ml(self, request):

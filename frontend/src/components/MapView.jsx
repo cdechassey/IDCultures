@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useMemo } from 'react'
+import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react'
 import mapboxgl from 'mapbox-gl'
 import MapboxDraw from '@mapbox/mapbox-gl-draw'
 import 'mapbox-gl/dist/mapbox-gl.css'
@@ -8,7 +8,7 @@ import DateSelector from './DateSelector'
 import BandeSelector from './BandeSelector'
 import IndiceSelector from './IndiceSelector'
 import AddressSearch from './AddressSearch'
-import { zonesService, indicesService, bandesService } from '../services/api'
+import { zonesService, indicesService, bandesService, analysesService } from '../services/api'
 import Histogram from './Histogram'
 import './MapView.css'
 
@@ -42,6 +42,8 @@ const MapView = ({
   const mapContainer = useRef(null)
   const map = useRef(null)
   const draw = useRef(null)
+  const datesLoadingRef = useRef(false)
+  const bandesLoadingRef = useRef(false)
   const [mapLoaded, setMapLoaded] = useState(false)
   const [styleLoaded, setStyleLoaded] = useState(false)
   const [showTileViewer, setShowTileViewer] = useState(false)
@@ -55,6 +57,8 @@ const MapView = ({
   const [selectedIndice, setSelectedIndice] = useState(null)
   const [displayMode, setDisplayMode] = useState('bandes') // 'bandes' ou 'indices'
   const [indicesData, setIndicesData] = useState([])
+  const [bandesData, setBandesData] = useState([]) // Nouvelles données de bandes chargées par date
+  const [availableDatesList, setAvailableDatesList] = useState([]) // Dates disponibles depuis l'API
   const [histogramFilters, setHistogramFilters] = useState({ min: null, max: null, hasFilter: false })
 
   // Fonction utilitaire pour déplacer les couches de parcelles au-dessus de toutes les tuiles
@@ -84,14 +88,18 @@ const MapView = ({
   }
 
   // Récupérer toutes les analyses de la zone sélectionnée
-  // Priorité: utiliser les analyses depuis selectedZone.analyses_parcelles si disponible
-  // Sinon, fallback sur la liste globale analyses filtrée par zone
+  // OPTIMISATION: Les analyses sont maintenant chargées sans bandes depuis l'API
+  // Les bandes seront chargées via les endpoints optimisés par date
   const zoneAnalyses = useMemo(() => {
     if (!selectedZone) return []
     
     // Si la zone a des analyses_parcelles (depuis /api/zones/), les utiliser
+    // Note: ces analyses n'ont plus de bandes chargées (optimisation)
     if (selectedZone.analyses_parcelles && Array.isArray(selectedZone.analyses_parcelles)) {
-      return selectedZone.analyses_parcelles
+      return selectedZone.analyses_parcelles.map(a => ({
+        ...a,
+        bandes: [] // Les bandes seront chargées via l'endpoint optimisé
+      }))
     }
     
     // Sinon, utiliser la liste globale analyses filtrée par zone
@@ -104,9 +112,49 @@ const MapView = ({
     })
   }, [selectedZone, analyses])
 
-  // Extraire les dates disponibles des bandes (uniquement pour les zones sélectionnées)
+  // Charger les dates disponibles depuis l'API (optimisé)
+  // OPTIMISATION: Utiliser un ref pour éviter les appels multiples
+  useEffect(() => {
+    const loadDates = async () => {
+      if (!selectedZone) {
+        setAvailableDatesList([])
+        return
+      }
+      
+      // Éviter les appels multiples simultanés
+      if (datesLoadingRef.current) return
+      datesLoadingRef.current = true
+      
+      try {
+        const response = await analysesService.getDatesDisponibles({
+          zone_id: selectedZone.id
+        })
+        
+        if (response.data && response.data.dates) {
+          const dates = response.data.dates.map(d => d.date).sort()
+          setAvailableDatesList(dates)
+        } else {
+          setAvailableDatesList([])
+        }
+      } catch (err) {
+        window.console.error('❌ Erreur lors du chargement des dates:', err)
+        setAvailableDatesList([])
+      } finally {
+        datesLoadingRef.current = false
+      }
+    }
+    
+    loadDates()
+  }, [selectedZone?.id]) // Utiliser seulement l'ID pour éviter les re-renders
+
+  // Extraire les dates disponibles (fallback sur les dates de l'API ou des bandes existantes)
   const availableDates = useMemo(() => {
-    // Utiliser uniquement les analyses de la zone sélectionnée
+    // Priorité: utiliser les dates depuis l'API
+    if (availableDatesList.length > 0) {
+      return availableDatesList
+    }
+    
+    // Fallback: extraire depuis les bandes existantes (pour compatibilité)
     if (!selectedZone || zoneAnalyses.length === 0) return []
     
     const datesSet = new Set()
@@ -121,65 +169,73 @@ const MapView = ({
     })
     
     return Array.from(datesSet).sort()
-  }, [selectedZone, zoneAnalyses])
+  }, [selectedZone, zoneAnalyses, availableDatesList])
 
-  // Charger les indices disponibles pour les analyses de la zone
+  // Charger les bandes et indices pour une date donnée (optimisé - un seul appel)
+  // OPTIMISATION: Utiliser un ref pour éviter les appels multiples
   useEffect(() => {
-    const loadIndices = async () => {
-      if (!selectedZone || zoneAnalyses.length === 0) {
+    const loadBandesEtIndices = async () => {
+      if (!selectedZone || !selectedDate) {
+        setBandesData([])
         setIndicesData([])
         return
       }
       
-      // Si pas de date sélectionnée, charger pour toutes les dates disponibles
-      if (!selectedDate) {
-        setIndicesData([])
-        return
-      }
+      // Éviter les appels multiples simultanés
+      if (bandesLoadingRef.current) return
+      bandesLoadingRef.current = true
       
       try {
-        window.console.log(`🔍 Chargement des indices pour ${zoneAnalyses.length} analyse(s), date: ${selectedDate}`)
-        
-        // Récupérer les indices pour toutes les analyses de la zone
-        const indicesPromises = zoneAnalyses.map(async (analyse) => {
-          try {
-            const response = await indicesService.getDisponibles(analyse.id, selectedDate)
-            if (response.data && response.data.indices) {
-              window.console.log(`✅ Indices trouvés pour analyse ${analyse.id}:`, response.data.indices.length)
-              return response.data.indices.map(indice => ({
-                ...indice,
-                analyse_id: analyse.id,
-                parcelle_code: analyse.parcelle?.code_parcelle || 'N/A'
-              }))
-            } else {
-              window.console.log(`⚠️ Aucun indice dans la réponse pour analyse ${analyse.id}`)
-            }
-            return []
-          } catch (err) {
-            window.console.warn(`⚠️ Erreur lors du chargement des indices pour l'analyse ${analyse.id}:`, err)
-            return []
-          }
+        // Un seul appel API pour récupérer toutes les bandes et indices
+        const response = await analysesService.getBandesEtIndicesParDate({
+          date_debut: selectedDate,
+          zone_id: selectedZone.id
         })
         
-        const allIndices = await Promise.all(indicesPromises)
-        const flattenedIndices = allIndices.flat()
-        setIndicesData(flattenedIndices)
-        
-        // Initialiser l'indice sélectionné si aucun n'est sélectionné et qu'il y a des indices disponibles
-        if (flattenedIndices.length > 0 && !selectedIndice) {
-          const indicesForDate = flattenedIndices.filter(indice => {
-            return indice.date_debut === selectedDate
+        if (response.data) {
+          // Mettre à jour les bandes
+          setBandesData(response.data.bandes || [])
+          
+          // Mettre à jour les indices
+          const indices = response.data.indices || []
+          setIndicesData(indices)
+          
+          console.log('MapView: Indices chargés', {
+            total: indices.length,
+            indices: indices.map(i => ({
+              id: i.id,
+              indices_disponibles: i.indices_disponibles,
+              date_debut: i.date_debut
+            }))
           })
           
-          if (indicesForDate.length > 0) {
+          // Initialiser la bande sélectionnée si aucune n'est sélectionnée
+          if (displayMode === 'bandes' && response.data.bandes && response.data.bandes.length > 0 && !selectedBande) {
+            const bandesSet = new Set(response.data.bandes.map(b => b.nom_bande))
+            const bandOrder = ['B02', 'B03', 'B04', 'B08', 'B08A', 'B11', 'B12']
+            const sortedBandes = Array.from(bandesSet).sort((a, b) => {
+              const indexA = bandOrder.indexOf(a)
+              const indexB = bandOrder.indexOf(b)
+              if (indexA !== -1 && indexB !== -1) return indexA - indexB
+              if (indexA !== -1) return -1
+              if (indexB !== -1) return 1
+              return a.localeCompare(b)
+            })
+            if (sortedBandes.length > 0) {
+              setSelectedBande(sortedBandes[0])
+            }
+          }
+          
+          // Initialiser l'indice sélectionné si aucun n'est sélectionné
+          if (displayMode === 'indices' && response.data.indices && response.data.indices.length > 0 && !selectedIndice) {
             const indicesSet = new Set()
-            indicesForDate.forEach(indice => {
+            response.data.indices.forEach(indice => {
               if (indice.indices_disponibles && Array.isArray(indice.indices_disponibles)) {
                 indice.indices_disponibles.forEach(idx => indicesSet.add(idx))
               }
             })
             
-            const priorityOrder = ['NDVI', 'EVI', 'SAVI', 'NDRE1', 'NDRE2', 'NDRE3', 'GCI', 'MTCI', 'S2REP']
+            const priorityOrder = ['NDVI', 'EVI', 'SAVI', 'NDRE', 'NDRE1', 'NDRE2', 'NDRE3', 'GNDVI', 'NDWI', 'NDMI', 'GCI', 'MTCI', 'S2REP']
             const sortedIndices = Array.from(indicesSet).sort((a, b) => {
               const indexA = priorityOrder.indexOf(a)
               const indexB = priorityOrder.indexOf(b)
@@ -193,17 +249,21 @@ const MapView = ({
               setSelectedIndice(sortedIndices[0])
             }
           }
+        } else {
+          setBandesData([])
+          setIndicesData([])
         }
-        
-        window.console.log(`📊 ${flattenedIndices.length} indice(s) chargé(s) pour la date ${selectedDate}`, flattenedIndices)
       } catch (err) {
-        window.console.error('❌ Erreur lors du chargement des indices:', err)
+        window.console.error('❌ Erreur lors du chargement des bandes et indices:', err)
+        setBandesData([])
         setIndicesData([])
+      } finally {
+        bandesLoadingRef.current = false
       }
     }
     
-    loadIndices()
-  }, [selectedZone, selectedDate, zoneAnalyses])
+    loadBandesEtIndices()
+  }, [selectedZone?.id, selectedDate, displayMode]) // Utiliser seulement l'ID pour éviter les re-renders
 
   // Initialiser la date sélectionnée à la première date disponible
   useEffect(() => {
@@ -761,379 +821,174 @@ const MapView = ({
       // Supprimer les tuiles du mode opposé
       removeOppositeModeTiles()
 
+      // OPTIMISATION: Supprimer TOUTES les tuiles du mode actuel avant de charger les nouvelles
+      // Cela évite l'accumulation de tuiles de différentes dates
+      const removeCurrentModeTiles = () => {
+        if (!map.current) return
+        
+        // Supprimer toutes les tuiles du mode actuel
+        const allLayers = map.current.getStyle().layers || []
+        const sourcesToRemove = new Set()
+        
+        allLayers.forEach(layer => {
+          if (displayMode === 'bandes' && layer.id.startsWith('tile-layer-')) {
+            const sourceId = layer.source
+            if (sourceId) {
+              sourcesToRemove.add(sourceId)
+            }
+            try {
+              if (map.current.getLayer(layer.id)) {
+                map.current.removeLayer(layer.id)
+                }
+              } catch (err) {
+              // Ignorer les erreurs
+            }
+          } else if (displayMode === 'indices' && layer.id.startsWith('indice-layer-')) {
+            const sourceId = layer.source
+            if (sourceId) {
+              sourcesToRemove.add(sourceId)
+            }
+            try {
+              if (map.current.getLayer(layer.id)) {
+                map.current.removeLayer(layer.id)
+              }
+            } catch (err) {
+              // Ignorer les erreurs
+            }
+          }
+        })
+        
+        // Supprimer les sources
+        sourcesToRemove.forEach(sourceId => {
+          try {
+            if (map.current.getSource(sourceId)) {
+              map.current.removeSource(sourceId)
+              }
+            } catch (err) {
+            // Ignorer les erreurs
+          }
+        })
+      }
+      
+      // Supprimer toutes les tuiles du mode actuel avant de charger les nouvelles
+      removeCurrentModeTiles()
+
       // Charger soit les bandes soit les indices selon le mode
       if (displayMode === 'indices' && selectedDate && selectedIndice) {
         // Mode indices : charger les indices (logique similaire aux bandes)
-        // Filtrer les indices par date
+        // Note: L'API filtre déjà par date, donc tous les indices dans indicesData sont pour selectedDate
+        // Filtrer seulement par indice sélectionné
         let indicesForDate = indicesData.filter(indice => {
-          return indice.date_debut === selectedDate
-        })
-        
-        // Filtrer aussi par indice sélectionné
-        indicesForDate = indicesForDate.filter(indice => {
           return indice.indices_disponibles && indice.indices_disponibles.includes(selectedIndice)
         })
         
-        window.console.log('📊 Chargement des indices:', {
-          totalIndices: indicesData.length,
-          indicesForDate: indicesForDate.length,
-          selectedIndice,
-          selectedDate
-        })
-        
-        // Charger les indices (logique similaire aux bandes)
-        const loadIndices = async () => {
-          // D'abord, supprimer TOUTES les sources d'indices existantes pour éviter les superpositions
-          if (map.current) {
-            // Parcourir toutes les sources existantes et supprimer celles qui sont des indices
-            const sourcesToRemove = []
-            indicesData.forEach(indice => {
-              if (indice.id && indice.indices_disponibles) {
-                indice.indices_disponibles.forEach(nomIndice => {
-                  const sourceId = `indice-source-${indice.id}-${nomIndice}`
-                  const layerId = `indice-layer-${indice.id}-${nomIndice}`
-                  if (map.current.getLayer(layerId) || map.current.getSource(sourceId)) {
-                    sourcesToRemove.push({ sourceId, layerId })
-                  }
-                })
-              }
-            })
-            
-            sourcesToRemove.forEach(({ sourceId, layerId }) => {
-              try {
-                if (map.current && map.current.getLayer(layerId)) {
-                  map.current.removeLayer(layerId)
-                }
-                if (map.current && map.current.getSource(sourceId)) {
-                  map.current.removeSource(sourceId)
-                }
-              } catch (err) {
-                // Ignorer les erreurs de suppression
-              }
-            })
-            
-            // Attendre un peu pour que les suppressions soient effectives
-            await new Promise(resolve => setTimeout(resolve, 100))
-          }
-          // Attendre que le style soit chargé
-          const waitForStyle = () => {
-            return new Promise((resolve) => {
-              // Vérifier que map.current existe
-              if (!map.current) {
-                resolve()
-                return
-              }
-              
-              if (map.current.isStyleLoaded()) {
-                resolve()
-                return
-              }
-              let attempts = 0
-              const maxAttempts = 20
-              const checkInterval = setInterval(() => {
-                attempts++
-                if (!map.current) {
-                  clearInterval(checkInterval)
-                  resolve()
-                  return
-                }
-                if (map.current.isStyleLoaded()) {
-                  clearInterval(checkInterval)
-                  resolve()
-                } else if (attempts >= maxAttempts) {
-                  clearInterval(checkInterval)
-                  resolve() // Continuer quand même
-                }
-              }, 100)
-              const timeout = setTimeout(() => {
-                clearInterval(checkInterval)
-                if (map.current) {
-                  map.current.off('style.load', onStyleLoad)
-                }
-                resolve()
-              }, 5000)
-              const onStyleLoad = () => {
-                clearInterval(checkInterval)
-                clearTimeout(timeout)
-                if (map.current) {
-                  map.current.off('style.load', onStyleLoad)
-                }
-                resolve()
-              }
-              if (map.current) {
-                map.current.once('style.load', onStyleLoad)
-              }
-            })
-          }
-          
-          await waitForStyle()
-          
-          if (!map.current.isStyleLoaded()) {
-            window.console.warn('Style non chargé après attente, arrêt du chargement des indices')
+        // Charger les indices (optimisé - parallèle)
+        const loadIndices = () => {
+          if (!map.current || !map.current.isStyleLoaded()) {
             return
           }
           
-          // Récupérer les métadonnées pour les indices
-          const metadataPromises = indicesForDate.map(async (indice) => {
-            if (!indice.id) {
-              return { success: false, indice, error: 'Pas d\'ID', bbox: null }
-            }
-            
-            try {
-              const response = await indicesService.getMetadata(indice.id)
-              if (response.status === 200) {
-                const bbox = response.data.bbox || []
-                if (bbox.length === 4) {
-                  return { success: true, indice, bbox, error: null }
-                } else {
-                  return { success: false, indice, error: `Pas de bbox valide`, bbox: null }
-                }
-              } else {
-                return { success: false, indice, error: `HTTP ${response.status}`, bbox: null }
+          // OPTIMISATION: Filtrer et limiter rapidement
+          const validIndices = indicesForDate
+            .filter(indice => {
+              if (!indice.id) {
+                console.warn('Indice sans ID ignoré')
+                return false
               }
-            } catch (err) {
-              return { success: false, indice, error: err.message, bbox: null }
-            }
-          })
-          
-          const metadataResults = await Promise.all(metadataPromises)
-          const validIndices = metadataResults.filter(r => r.success)
-          
-          window.console.log(`✅ ${validIndices.length} indice(s) avec métadonnées valides`)
+              const bbox = indice.bbox || []
+              if (bbox.length !== 4) {
+                console.warn(`Indice ${indice.id} sans bbox valide (longueur: ${bbox.length})`)
+                return false
+              }
+              return true
+            })
+            .slice(0, 50) // LIMITE: Maximum 50 tuiles
           
           if (validIndices.length === 0) {
+            console.warn(`Aucun indice valide à charger. Total indicesForDate: ${indicesForDate.length}, indicesData: ${indicesData.length}`)
             return
           }
           
-          // Fonction helper pour vérifier si l'image existe
-          const checkImageExists = async (imageUrl) => {
-            try {
-              const controller = new AbortController()
-              const timeoutId = setTimeout(() => controller.abort(), 2000)
-              
-              try {
-                const response = await fetch(imageUrl, { 
-                  method: 'HEAD',
-                  signal: controller.signal
-                })
-                clearTimeout(timeoutId)
-                return response.ok
-              } catch (headErr) {
-                clearTimeout(timeoutId)
-                const getController = new AbortController()
-                const getTimeoutId = setTimeout(() => getController.abort(), 2000)
-                
-                try {
-                  const response = await fetch(imageUrl, { 
-                    method: 'GET',
-                    signal: getController.signal
-                  })
-                  clearTimeout(getTimeoutId)
-                  return response.ok
-                } catch (getErr) {
-                  clearTimeout(getTimeoutId)
-                  return false
-                }
-              }
-            } catch (err) {
-              return false
-            }
-          }
+          console.log(`Chargement de ${validIndices.length} indice(s) pour la date ${selectedDate}`)
           
-          const removeSourceAndLayer = (sourceId, layerId) => {
-            try {
-              if (!map.current) return
-              if (map.current.getLayer(layerId)) {
-                map.current.removeLayer(layerId)
-              }
-              if (map.current.getSource(sourceId)) {
-                map.current.removeSource(sourceId)
-              }
-            } catch (err) {
-              window.console.warn(`⚠️ Erreur lors de la suppression de ${sourceId}/${layerId}:`, err.message)
-            }
-          }
+          // Note: Les tuiles de l'ancienne date ont déjà été supprimées par removeCurrentModeTiles()
           
           let loadedCount = 0
           let errorCount = 0
-          let skippedCount = 0
           
-          for (const { indice, bbox } of validIndices) {
-            const sourceId = `indice-source-${indice.id}-${selectedIndice}`
-            const layerId = `indice-layer-${indice.id}-${selectedIndice}`
+          // Construire toutes les URLs et sources en une fois
+          const tilesToAdd = validIndices.map((indice) => {
+            const [indMinLng, indMinLat, indMaxLng, indMaxLat] = indice.bbox
+            let imageUrl = indicesService.getImage(indice.id, selectedIndice)
+            const params = new URLSearchParams()
+            if (histogramFilters.hasFilter && histogramFilters.min !== null) {
+              params.append('min', histogramFilters.min.toString())
+            }
+            if (histogramFilters.hasFilter && histogramFilters.max !== null) {
+              params.append('max', histogramFilters.max.toString())
+            }
+            if (params.toString()) {
+              imageUrl += (imageUrl.includes('?') ? '&' : '?') + params.toString()
+            }
             
+            return {
+              sourceId: `indice-source-${indice.id}-${selectedIndice}`,
+              layerId: `indice-layer-${indice.id}-${selectedIndice}`,
+              imageUrl,
+              coordinates: [
+                [indMinLng, indMaxLat],
+                [indMaxLng, indMaxLat],
+                [indMaxLng, indMinLat],
+                [indMinLng, indMinLat]
+              ]
+            }
+          })
+          
+          // Ajouter toutes les sources et couches en une seule passe
+          const opacity = validIndices.length > 1 ? 0.3 : 0.6
+          
+          tilesToAdd.forEach(({ sourceId, layerId, imageUrl, coordinates }) => {
             try {
-              await waitForStyle()
+              if (!map.current) return
               
-              if (!map.current || !map.current.isStyleLoaded()) {
-                errorCount++
-                continue
+              if (!map.current.getSource(sourceId)) {
+                map.current.addSource(sourceId, {
+                  type: 'image',
+                  url: imageUrl,
+                  coordinates
+                })
               }
               
-              removeSourceAndLayer(sourceId, layerId)
-              await new Promise(resolve => setTimeout(resolve, 50))
-              
-              if (map.current && map.current.getSource(sourceId)) {
-                removeSourceAndLayer(sourceId, layerId)
-                await new Promise(resolve => setTimeout(resolve, 100))
-                if (map.current && map.current.getSource(sourceId)) {
-                  errorCount++
-                  continue
-                }
+              if (!map.current.getLayer(layerId)) {
+                map.current.addLayer({
+                  id: layerId,
+                  type: 'raster',
+                  source: sourceId,
+                  paint: {
+                    'raster-opacity': opacity
+                  }
+                })
               }
-              
-              if (!map.current) {
-                errorCount++
-                continue
-              }
-              
-              const [indMinLng, indMinLat, indMaxLng, indMaxLat] = bbox
-              // Construire l'URL avec les paramètres de filtre si disponibles
-              let imageUrl = indicesService.getImage(indice.id, selectedIndice)
-              const params = new URLSearchParams()
-              if (histogramFilters.hasFilter && histogramFilters.min !== null) {
-                params.append('min', histogramFilters.min.toString())
-              }
-              if (histogramFilters.hasFilter && histogramFilters.max !== null) {
-                params.append('max', histogramFilters.max.toString())
-              }
-              if (params.toString()) {
-                // Ajouter les paramètres à l'URL existante
-                imageUrl += (imageUrl.includes('?') ? '&' : '?') + params.toString()
-              }
-              
-              // Vérifier si l'image existe avant de l'ajouter
-              const imageExists = await checkImageExists(imageUrl)
-              if (!imageExists) {
-                skippedCount++
-                window.console.warn(`⚠️ Tuile inexistante, ignorée: ${indice.id} (${selectedIndice}) - Parcelle: ${indice.parcelle_code || 'N/A'} - URL: ${imageUrl}`)
-                continue
-              }
-              
-              // Ajouter la source d'image
-              map.current.addSource(sourceId, {
-                type: 'image',
-                url: imageUrl,
-                coordinates: [
-                  [indMinLng, indMaxLat],
-                  [indMaxLng, indMaxLat],
-                  [indMaxLng, indMinLat],
-                  [indMinLng, indMinLat]
-                ]
-              })
-              
-              // Ajouter la couche raster avec opacité réduite si plusieurs tuiles
-              const opacity = validIndices.length > 1 ? 0.3 : 0.6
-              
-              map.current.addLayer({
-                id: layerId,
-                type: 'raster',
-                source: sourceId,
-                paint: {
-                  'raster-opacity': opacity
-                }
-              })
-              
-              // Déplacer les parcelles au-dessus de cette tuile
-              moveParcellesAboveTiles()
               
               loadedCount++
-              const [indMinLng2, indMinLat2, indMaxLng2, indMaxLat2] = bbox
-              window.console.log(`✅ Indice chargé: ${indice.id} (${selectedIndice}) - Parcelle: ${indice.parcelle_code || 'N/A'}`, {
-                bbox: [indMinLng2, indMinLat2, indMaxLng2, indMaxLat2],
-                sourceId,
-                layerId,
-                opacity
-              })
-              
-              // Vérifier que la couche est bien ajoutée
-              if (map.current.getLayer(layerId)) {
-                window.console.log(`  ✓ Couche ${layerId} confirmée sur la carte`)
-              } else {
-                window.console.error(`  ✗ Couche ${layerId} NON trouvée sur la carte!`)
-              }
             } catch (err) {
               errorCount++
-              if (err.message && err.message.includes('already a source')) {
-                window.console.warn(`⚠️ Source ${sourceId} existe déjà, suppression et nouvelle tentative...`)
-                try {
-                  removeSourceAndLayer(sourceId, layerId)
-                  await new Promise(resolve => setTimeout(resolve, 100))
-                } catch (retryErr) {
-                  window.console.error(`❌ Erreur lors de la suppression de ${sourceId}:`, retryErr)
-                }
-              } else {
-                window.console.error(`❌ Erreur lors de l'ajout de l'indice ${indice.id}:`, err)
-              }
+              // Ignorer les erreurs silencieusement
             }
-          }
+          })
           
-          const metadataErrors = metadataResults.filter(r => !r.success).length
-          
-          window.console.log(`📊 Résumé du chargement des indices: ${loadedCount} tuiles chargées, ${skippedCount} tuiles inexistantes ignorées, ${errorCount} erreurs d'ajout, ${metadataErrors} erreurs de métadonnées sur ${indicesForDate.length} total`)
-          
-          // Vérifier combien de couches sont réellement sur la carte
-          if (map.current) {
-            const allLayers = map.current.getStyle().layers || []
-            const indiceLayers = allLayers.filter(layer => layer.id.startsWith('indice-layer-'))
-            window.console.log(`🗺️ Couches d'indices sur la carte: ${indiceLayers.length}`, indiceLayers.map(l => l.id))
-          }
-          
-          if (metadataErrors > 0) {
-            window.console.group('❌ Erreurs de métadonnées:')
-            metadataResults.filter(r => !r.success).forEach(r => {
-              window.console.error(`Indice ${r.indice.id} (${selectedIndice}):`, r.error)
-            })
-            window.console.groupEnd()
-          }
+          // Déplacer les parcelles au-dessus une seule fois
+          moveParcellesAboveTiles()
         }
         
         loadIndices()
       } else if (displayMode === 'bandes' && selectedDate && selectedBande) {
-        // Mode bandes : charger les bandes (code existant)
-        const allBandes = []
-        analysesToUse.forEach(analyse => {
-          if (analyse.bandes && analyse.bandes.length > 0) {
-            analyse.bandes.forEach(bande => {
-              allBandes.push({
-                ...bande,
-                analyse_id: analyse.id,
-                parcelle_code: analyse.parcelle?.code_parcelle || 'N/A'
-              })
-            })
-          }
-        })
-        
-        window.console.log('🔍 Analyses de la zone:', {
-          zoneId: selectedZone.id,
-          analysesCount: analysesToUse.length,
-          totalBandes: allBandes.length,
-          analyses: analysesToUse.map(a => ({
-            id: a.id,
-            parcelle: a.parcelle?.code_parcelle,
-            bandesCount: a.bandes?.length || 0
-          }))
-        })
-
-        // Filtrer les bandes par date et bande sélectionnées
-        let bandesForDate = allBandes.filter(bande => {
-          return bande.date_debut === selectedDate
-        })
-        
-        // Si une bande est sélectionnée, filtrer aussi par bande
-        if (selectedBande) {
-          bandesForDate = bandesForDate.filter(bande => {
+        // Mode bandes : utiliser les bandes chargées depuis l'API optimisée
+        // Filtrer les bandes par bande sélectionnée
+        let bandesForDate = bandesData.filter(bande => {
             return bande.nom_bande === selectedBande
           })
-        }
 
-      window.console.log('📊 Chargement des tuiles:', {
-        totalBandes: allBandes.length,
-        bandesForDate: bandesForDate.length,
-        analysesCount: analysesToUse.length,
-        selectedDate,
-        selectedBande
-      })
 
       // Vérifier une dernière fois que le style est vraiment chargé
       if (!map.current.isStyleLoaded()) {
@@ -1142,137 +997,26 @@ const MapView = ({
       
       // Charger les métadonnées et afficher les tuiles
       const loadTiles = async () => {
-        if (!map.current.isStyleLoaded()) {
-          window.console.warn('Style non chargé, arrêt du chargement des tuiles')
+        if (!map.current || !map.current.isStyleLoaded()) {
           return
         }
         
-        // Étape 1: Récupérer toutes les métadonnées en parallèle
-        window.console.log(`📡 Récupération des métadonnées pour ${bandesForDate.length} bandes...`)
-        const metadataPromises = bandesForDate.map(async (bande) => {
-          if (!bande.id) {
-            return { success: false, bande, error: 'Pas d\'ID', bbox: null }
-          }
-          
-          try {
-            const metadata = bande.metadata || {}
-            let bbox = metadata.bbox || []
-            
-            // Si pas de bbox dans les métadonnées, récupérer depuis l'API
-            if (bbox.length !== 4) {
-              const response = await fetch(`/api/bandes/${bande.id}/metadata/`)
-              if (response.ok) {
-                const data = await response.json()
-                bbox = data.bbox || []
-              } else {
-                return { success: false, bande, error: `HTTP ${response.status}`, bbox: null }
-              }
-            }
-            
-            if (bbox.length === 4) {
-              return { success: true, bande, bbox, error: null }
-            } else {
-              return { success: false, bande, error: `Pas de bbox valide (longueur: ${bbox.length})`, bbox: null }
-            }
-          } catch (err) {
-            return { success: false, bande, error: err.message, bbox: null, errorDetails: err }
-          }
-        })
-        
-        const metadataResults = await Promise.all(metadataPromises)
-        const validBandes = metadataResults.filter(r => r.success)
-        
-        window.console.log(`✅ ${validBandes.length} bandes avec métadonnées valides sur ${bandesForDate.length} total`)
-        
-        // Afficher les détails des bbox pour vérifier qu'elles sont différentes
-        window.console.group('📦 Détails des bbox des bandes:')
-        validBandes.forEach(({ bande, bbox }, index) => {
-          const [bboxMinLng, bboxMinLat, bboxMaxLng, bboxMaxLat] = bbox
-          window.console.log(`${index + 1}. Bande ${bande.id} (${bande.nom_bande}) - Parcelle: ${bande.parcelle_code || 'N/A'}:`, {
-            bbox: [bboxMinLng, bboxMinLat, bboxMaxLng, bboxMaxLat],
-            center: [(bboxMinLng + bboxMaxLng) / 2, (bboxMinLat + bboxMaxLat) / 2],
-            width: bboxMaxLng - bboxMinLng,
-            height: bboxMaxLat - bboxMinLat
+        // Étape 1: Utiliser les bbox directement depuis les données (déjà incluses dans le nouvel endpoint)
+        // OPTIMISATION: Filtrer et limiter rapidement
+        const validBandes = bandesForDate
+          .filter(bande => {
+            if (!bande.id) return false
+            const bbox = bande.bbox || []
+            return bbox.length === 4
           })
-        })
-        window.console.groupEnd()
+          .slice(0, 50) // LIMITE: Maximum 50 tuiles pour éviter la surcharge
+          .map(bande => ({
+            bande,
+            bbox: bande.bbox
+          }))
         
-        // Vérifier s'il y a des bbox identiques (ce qui expliquerait pourquoi on ne voit qu'une tuile)
-        const bboxStrings = validBandes.map(({ bbox }) => JSON.stringify(bbox))
-        const uniqueBboxes = new Set(bboxStrings)
-        if (uniqueBboxes.size < validBandes.length) {
-          window.console.warn(`⚠️ ATTENTION: ${validBandes.length - uniqueBboxes.size} bande(s) ont la même bbox! Cela peut expliquer pourquoi on ne voit qu'une tuile.`)
-        }
-        
-        // Étape 2: Ajouter les sources et couches séquentiellement pour éviter les conflits
         if (validBandes.length === 0) {
-          window.console.warn('⚠️ Aucune bande valide à charger')
           return
-        }
-        
-        // Vérifier que le style est toujours chargé
-        if (!map.current.isStyleLoaded()) {
-          window.console.warn('⚠️ Style non chargé avant l\'ajout des sources')
-          return
-        }
-        
-        // Fonction helper pour attendre que le style soit chargé
-        const waitForStyle = () => {
-          return new Promise((resolve, reject) => {
-            // Vérifier que map.current existe
-            if (!map.current) {
-              resolve()
-              return
-            }
-            
-            // Vérifier plusieurs fois si le style est déjà chargé
-            if (map.current.isStyleLoaded()) {
-              resolve()
-              return
-            }
-            
-            // Attendre un peu et réessayer (le style peut être en cours de chargement)
-            let attempts = 0
-            const maxAttempts = 10
-            const checkInterval = setInterval(() => {
-              attempts++
-              if (!map.current) {
-                clearInterval(checkInterval)
-                resolve()
-                return
-              }
-              if (map.current.isStyleLoaded()) {
-                clearInterval(checkInterval)
-                resolve()
-              } else if (attempts >= maxAttempts) {
-                clearInterval(checkInterval)
-                // Au lieu de rejeter, on accepte quand même (le style peut être chargé mais pas encore signalé)
-                resolve()
-              }
-            }, 100)
-            
-            const timeout = setTimeout(() => {
-              clearInterval(checkInterval)
-              if (map.current) {
-                map.current.off('style.load', onStyleLoad)
-              }
-              // Au lieu de rejeter, on accepte (le style est probablement chargé)
-              resolve()
-            }, 3000) // Timeout réduit à 3 secondes
-            
-            const onStyleLoad = () => {
-              clearInterval(checkInterval)
-              clearTimeout(timeout)
-              if (map.current) {
-                map.current.off('style.load', onStyleLoad)
-              }
-              resolve()
-            }
-            
-            if (map.current) {
-              map.current.once('style.load', onStyleLoad)
-            }
-          })
         }
         
         // Fonction helper pour supprimer proprement une source et sa couche
@@ -1299,86 +1043,12 @@ const MapView = ({
         let errorCount = 0
         let skippedCount = 0
         
-        // Fonction helper pour vérifier si l'image existe
-        const checkImageExists = async (imageUrl) => {
-          try {
-            // Essayer d'abord avec HEAD (plus rapide)
-            const controller = new AbortController()
-            const timeoutId = setTimeout(() => controller.abort(), 2000)
-            
-            try {
-              const response = await fetch(imageUrl, { 
-                method: 'HEAD',
-                signal: controller.signal
-              })
-              clearTimeout(timeoutId)
-              return response.ok
-            } catch (headErr) {
-              clearTimeout(timeoutId)
-              // Si HEAD échoue, essayer avec GET mais limiter la taille
-              const getController = new AbortController()
-              const getTimeoutId = setTimeout(() => getController.abort(), 2000)
-              
-              try {
-                const response = await fetch(imageUrl, { 
-                  method: 'GET',
-                  signal: getController.signal
-                })
-                clearTimeout(getTimeoutId)
-                return response.ok
-              } catch (getErr) {
-                clearTimeout(getTimeoutId)
-                return false
-              }
-            }
-          } catch (err) {
-            return false
-          }
-        }
+        // OPTIMISATION: Charger toutes les tuiles en parallèle (batch)
+        // Note: Les tuiles de l'ancienne date ont déjà été supprimées par removeCurrentModeTiles()
         
-        for (const { bande, bbox } of validBandes) {
-          const sourceId = `tile-source-${bande.id}`
-          const layerId = `tile-layer-${bande.id}`
-          
-          try {
-            // Attendre que le style soit chargé avant chaque ajout
-            await waitForStyle()
-            
-            // Vérifier que map.current existe et que le style est chargé
-            if (!map.current || !map.current.isStyleLoaded()) {
-              window.console.warn(`⚠️ Style non chargé pour ${bande.id}, ignoré`)
-              errorCount++
-              continue
-            }
-            
-            // Supprimer proprement la source et la couche si elles existent déjà
-            removeSourceAndLayer(sourceId, layerId)
-            
-            // Attendre un peu pour que la suppression soit effective
-            await new Promise(resolve => setTimeout(resolve, 50))
-            
-            // Vérifier à nouveau que la source n'existe plus
-            if (map.current && map.current.getSource(sourceId)) {
-              window.console.warn(`⚠️ La source ${sourceId} existe encore après suppression, nouvelle tentative...`)
-              removeSourceAndLayer(sourceId, layerId)
-              await new Promise(resolve => setTimeout(resolve, 100))
-              
-              // Si elle existe toujours, passer à la suivante
-              if (map.current && map.current.getSource(sourceId)) {
-                window.console.warn(`⚠️ Impossible de supprimer ${sourceId}, ignoré`)
-                errorCount++
-                continue
-              }
-            }
-            
-            // Vérifier une dernière fois que map.current existe avant d'ajouter
-            if (!map.current) {
-              errorCount++
-              continue
-            }
-            
+        // Construire toutes les URLs et sources en une fois
+        const tilesToAdd = validBandes.map(({ bande, bbox }) => {
             const [bandeMinLng, bandeMinLat, bandeMaxLng, bandeMaxLat] = bbox
-            // Construire l'URL avec les paramètres de filtre si disponibles
             let imageUrl = `/api/bandes/${bande.id}/image/`
             const params = new URLSearchParams()
             if (histogramFilters.hasFilter && histogramFilters.min !== null) {
@@ -1391,30 +1061,37 @@ const MapView = ({
               imageUrl += `?${params.toString()}`
             }
             
-            // Vérifier si l'image existe avant de l'ajouter
-            const imageExists = await checkImageExists(imageUrl)
-            if (!imageExists) {
-              skippedCount++
-              window.console.warn(`⚠️ Tuile inexistante, ignorée: ${bande.id} (${bande.nom_bande}) - Parcelle: ${bande.parcelle_code || 'N/A'} - URL: ${imageUrl}`)
-              continue
-            }
+          return {
+            sourceId: `tile-source-${bande.id}`,
+            layerId: `tile-layer-${bande.id}`,
+            imageUrl,
+            coordinates: [
+              [bandeMinLng, bandeMaxLat],
+              [bandeMaxLng, bandeMaxLat],
+              [bandeMaxLng, bandeMinLat],
+              [bandeMinLng, bandeMinLat]
+            ]
+          }
+        })
+        
+        // Ajouter toutes les sources et couches en une seule passe (sans vérification d'existence)
+        const opacity = validBandes.length > 1 ? 0.3 : 0.4
+        
+        tilesToAdd.forEach(({ sourceId, layerId, imageUrl, coordinates }) => {
+          try {
+            if (!map.current) return
             
-            // Ajouter la source d'image avec les coordonnées géographiques
+            // Ajouter la source
+            if (!map.current.getSource(sourceId)) {
             map.current.addSource(sourceId, {
               type: 'image',
               url: imageUrl,
-              coordinates: [
-                [bandeMinLng, bandeMaxLat], // top-left (SW)
-                [bandeMaxLng, bandeMaxLat], // top-right (SE)
-                [bandeMaxLng, bandeMinLat], // bottom-right (NE)
-                [bandeMinLng, bandeMinLat]  // bottom-left (NW)
-              ]
-            })
+                coordinates
+              })
+            }
             
-              // Ajouter la couche raster avec une opacité réduite pour voir toutes les tuiles superposées
-              // Opacité encore plus faible si plusieurs tuiles (pour voir les superpositions)
-              const opacity = validBandes.length > 1 ? 0.3 : 0.4
-              
+            // Ajouter la couche
+            if (!map.current.getLayer(layerId)) {
               map.current.addLayer({
                 id: layerId,
                 type: 'raster',
@@ -1423,55 +1100,17 @@ const MapView = ({
                   'raster-opacity': opacity
                 }
               })
-              
-              // Déplacer les parcelles au-dessus de cette tuile
-              moveParcellesAboveTiles()
+            }
               
               loadedCount++
-              const [bandeMinLng2, bandeMinLat2, bandeMaxLng2, bandeMaxLat2] = bbox
-              window.console.log(`✅ Tuile chargée: ${bande.id} (${bande.nom_bande}) - Parcelle: ${bande.parcelle_code || 'N/A'}`, {
-                bbox: [bandeMinLng2, bandeMinLat2, bandeMaxLng2, bandeMaxLat2],
-                sourceId,
-                layerId,
-                opacity
-              })
-              
-              // Vérifier que la couche est bien ajoutée
-              if (map.current.getLayer(layerId)) {
-                window.console.log(`  ✓ Couche ${layerId} confirmée sur la carte`)
-              } else {
-                window.console.error(`  ✗ Couche ${layerId} NON trouvée sur la carte!`)
-              }
           } catch (err) {
             errorCount++
-            // Vérifier si c'est l'erreur "source already exists"
-            if (err.message && err.message.includes('already a source')) {
-              window.console.warn(`⚠️ Source ${sourceId} existe déjà, suppression et nouvelle tentative...`)
-              try {
-                removeSourceAndLayer(sourceId, layerId)
-                await new Promise(resolve => setTimeout(resolve, 100))
-                // Ne pas réessayer automatiquement, passer à la suivante
-              } catch (retryErr) {
-                window.console.error(`❌ Erreur lors de la suppression de ${sourceId}:`, retryErr)
-              }
-            } else {
-              window.console.error(`❌ Erreur lors de l'ajout de la bande ${bande.id}:`, err)
-            }
+            // Ignorer les erreurs silencieusement pour la performance
           }
-        }
+        })
         
-        // Compter les erreurs de métadonnées
-        const metadataErrors = metadataResults.filter(r => !r.success).length
-        
-        window.console.log(`📊 Résumé du chargement: ${loadedCount} tuiles chargées, ${skippedCount} tuiles inexistantes ignorées, ${errorCount} erreurs d'ajout, ${metadataErrors} erreurs de métadonnées sur ${bandesForDate.length} total`)
-        
-        if (metadataErrors > 0) {
-          window.console.group('❌ Erreurs de métadonnées:')
-          metadataResults.filter(r => !r.success).forEach(r => {
-            window.console.error(`Bande ${r.bande.id} (${r.bande.nom_bande}):`, r.error)
-          })
-          window.console.groupEnd()
-        }
+        // Déplacer les parcelles au-dessus une seule fois
+        moveParcellesAboveTiles()
       }
       
       loadTiles()
@@ -1522,7 +1161,7 @@ const MapView = ({
         })
       }
     }
-  }, [selectedZone, zoneAnalyses, selectedDate, selectedBande, selectedIndice, displayMode, indicesData, mapLoaded, styleLoaded, parcelles, histogramFilters])
+  }, [selectedZone, zoneAnalyses, selectedDate, selectedBande, selectedIndice, displayMode, indicesData, bandesData, mapLoaded, styleLoaded, parcelles, histogramFilters])
 
   const demarrerDessinZone = () => {
     if (!draw.current) return
@@ -1611,8 +1250,8 @@ const MapView = ({
           return null
         }
         
-        // Récupérer toutes les bandes de toutes les analyses de la zone
-        const allBandes = zoneAnalyses.flatMap(a => a.bandes || [])
+        // Utiliser les données chargées depuis l'API optimisée
+        const allBandes = bandesData.length > 0 ? bandesData : zoneAnalyses.flatMap(a => a.bandes || [])
         
         // Ne pas afficher si pas de bandes ET pas d'indices
         if (allBandes.length === 0 && indicesData.length === 0) {
@@ -1645,34 +1284,32 @@ const MapView = ({
             <DateSelector
               key={`date-selector-zone-${selectedZone.id || 'none'}`}
               bandes={allBandes}
+              availableDatesList={availableDatesList}
               selectedDate={selectedDate}
               onDateChange={(date) => {
-                window.console.log('DateSelector: onDateChange appelé avec', date)
                 setSelectedDate(date)
                 // Réinitialiser la bande/indice quand la date change
                 setSelectedBande(null)
                 setSelectedIndice(null)
               }}
             />
-            {selectedDate && displayMode === 'bandes' && allBandes.length > 0 && (
+            {selectedDate && displayMode === 'bandes' && (
               <BandeSelector
                 key={`bande-selector-zone-${selectedZone.id || 'none'}-${selectedDate}`}
-                bandes={allBandes}
+                bandes={bandesData.length > 0 ? bandesData : allBandes}
                 selectedBande={selectedBande}
                 onBandeChange={(bande) => {
-                  window.console.log('BandeSelector: onBandeChange appelé avec', bande)
                   setSelectedBande(bande)
                 }}
                 selectedDate={selectedDate}
               />
             )}
-            {displayMode === 'indices' && (
+            {displayMode === 'indices' && selectedDate && (
               <IndiceSelector
-                key={`indice-selector-zone-${selectedZone.id || 'none'}`}
+                key={`indice-selector-zone-${selectedZone.id || 'none'}-${selectedDate}`}
                 indices={indicesData}
                 selectedIndice={selectedIndice}
                 onIndiceChange={(indice) => {
-                  window.console.log('IndiceSelector: onIndiceChange appelé avec', indice)
                   setSelectedIndice(indice)
                 }}
                 selectedDate={selectedDate}
@@ -1684,9 +1321,10 @@ const MapView = ({
                 bandeId={
                   displayMode === 'bandes' && selectedBande
                     ? (() => {
-                        const allBandes = zoneAnalyses.flatMap(a => a.bandes || [])
+                        // Utiliser les bandes chargées depuis l'API optimisée
+                        const allBandes = bandesData.length > 0 ? bandesData : zoneAnalyses.flatMap(a => a.bandes || [])
                         const bande = allBandes.find(
-                          b => b.date_debut === selectedDate && b.nom_bande === selectedBande
+                          b => b.nom_bande === selectedBande
                         )
                         return bande?.id || null
                       })()

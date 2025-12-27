@@ -4,18 +4,43 @@ import './IndiceSelector.css'
 const IndiceSelector = ({ indices, selectedIndice, onIndiceChange, selectedDate }) => {
   // Extraire tous les indices disponibles pour la date sélectionnée
   const availableIndices = useMemo(() => {
-    if (!indices || indices.length === 0 || !selectedDate) return []
+    if (!indices || indices.length === 0) {
+      console.log('IndiceSelector: Aucun indice fourni', { indices, selectedDate })
+      return []
+    }
     
-    const indicesForDate = indices.filter(indice => {
-      return indice.date_debut === selectedDate
+    // Note: L'API filtre déjà par date, donc tous les indices sont pour selectedDate
+    // Mais on peut quand même vérifier si date_debut existe et correspond
+    const indicesForDate = selectedDate 
+      ? indices.filter(indice => {
+          // Si date_debut existe, vérifier qu'elle correspond
+          if (indice.date_debut) {
+            // Normaliser les dates pour la comparaison (enlever l'heure si présente)
+            const indiceDate = indice.date_debut.split('T')[0]
+            const selectedDateOnly = selectedDate.split('T')[0]
+            return indiceDate === selectedDateOnly
+          }
+          // Si pas de date_debut, inclure quand même (pour compatibilité)
+          return true
+        })
+      : indices
+    
+    console.log('IndiceSelector: indicesForDate', { 
+      totalIndices: indices.length, 
+      indicesForDate: indicesForDate.length,
+      selectedDate 
     })
     
     const indicesSet = new Set()
     indicesForDate.forEach(indice => {
       if (indice.indices_disponibles && Array.isArray(indice.indices_disponibles)) {
         indice.indices_disponibles.forEach(idx => indicesSet.add(idx))
+      } else {
+        console.warn('IndiceSelector: Indice sans indices_disponibles', indice)
       }
     })
+    
+    console.log('IndiceSelector: availableIndices', Array.from(indicesSet))
     
     const priorityOrder = ['NDVI', 'EVI', 'SAVI', 'NDRE1', 'NDRE2', 'NDRE3', 'GCI', 'MTCI', 'S2REP']
     return Array.from(indicesSet).sort((a, b) => {

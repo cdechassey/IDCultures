@@ -17,6 +17,11 @@ export const analysesService = {
     api.post(`/analyses/${id}/predire_ml/`, { force }),
   telechargerBandes: (id, resolution = 10) =>
     api.post(`/analyses/${id}/telecharger_bandes/`, { resolution }),
+  // Nouveaux endpoints optimisés
+  getDatesDisponibles: (params = {}) => 
+    api.get('/analyses/dates_disponibles/', { params }),
+  getBandesEtIndicesParDate: (params = {}) =>
+    api.get('/analyses/bandes_et_indices_par_date/', { params }),
 }
 
 // Service pour les parcelles

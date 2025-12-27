@@ -26,43 +26,48 @@ function App() {
     }
   }, [zones, selectedZone])
 
-  // Rafraîchir automatiquement les zones toutes les 5 secondes si une analyse est en cours
-  useEffect(() => {
-    // Vérifier si une analyse est en cours (zone avec analyses_parcelles mais peu ou pas de bandes)
-    const hasActiveAnalysis = zones.some(zone => {
-      if (!zone.analyses_parcelles || zone.analyses_parcelles.length === 0) return false
-      // Si une analyse a moins de 3 bandes, l'analyse est probablement en cours
-      return zone.analyses_parcelles.some(a => !a.bandes || a.bandes.length < 3)
-    })
-
-    if (hasActiveAnalysis) {
-      const interval = setInterval(() => {
-        loadData()
-      }, 5000) // Rafraîchir toutes les 5 secondes
-
-      return () => clearInterval(interval)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zones])
+  // OPTIMISATION: Désactiver le rafraîchissement automatique pour éviter les boucles infinies
+  // Le rafraîchissement se fait maintenant manuellement ou via les endpoints optimisés
+  // useEffect(() => {
+  //   // Vérifier si une analyse est en cours (zone avec analyses_parcelles mais peu ou pas de bandes)
+  //   const hasActiveAnalysis = zones.some(zone => {
+  //     if (!zone.analyses_parcelles || zone.analyses_parcelles.length === 0) return false
+  //     // Utiliser bandes_count au lieu de bandes.length (les bandes ne sont plus chargées)
+  //     return zone.analyses_parcelles.some(a => !a.bandes_count || a.bandes_count < 3)
+  //   })
+  //
+  //   if (hasActiveAnalysis) {
+  //     const interval = setInterval(() => {
+  //       loadData()
+  //     }, 10000) // Rafraîchir toutes les 10 secondes (augmenté pour réduire la charge)
+  //
+  //     return () => clearInterval(interval)
+  //   }
+  // }, [zones])
 
   const loadData = async () => {
     setLoading(true)
     setError(null)
     try {
-      const [analysesRes, parcellesRes, zonesRes] = await Promise.all([
-        fetch('/api/analyses/').then(r => r.json()),
-        fetch('/api/telepac/').then(r => r.json()),
-        fetch('/api/zones/').then(r => r.json())
+      // OPTIMISATION: Ne charger que les zones (les analyses et parcelles ne sont plus nécessaires ici)
+      // Les analyses et parcelles sont chargées à la demande via les endpoints optimisés
+      const [parcellesRes, zonesRes] = await Promise.all([
+        fetch('/api/telepac/?limit=1000').then(r => r.json()).catch(() => ({ results: [], data: [] })),
+        fetch('/api/zones/?include_bandes=false').then(r => r.json()).catch(() => ({ results: [], data: [] })) // Ne pas charger les bandes
       ])
-      const newAnalyses = analysesRes.results || analysesRes
+      
+      // Ne plus charger /api/analyses/ (57 Mo !) - les analyses sont dans les zones
       const newParcelles = parcellesRes.results || parcellesRes
       const newZones = zonesRes.results || zonesRes
+      
+      // Extraire les analyses depuis les zones (plus léger)
+      const newAnalyses = newZones.flatMap(zone => zone.analyses_parcelles || [])
       
       setAnalyses(newAnalyses)
       setParcelles(newParcelles)
       setZones(newZones)
       
-      // Mettre à jour selectedZone si elle existe pour avoir les nouvelles données (notamment les bandes)
+      // Mettre à jour selectedZone si elle existe (sans les bandes, elles seront chargées à la demande)
       if (selectedZone) {
         const updatedZone = newZones.find(z => z.id === selectedZone.id)
         if (updatedZone) {
