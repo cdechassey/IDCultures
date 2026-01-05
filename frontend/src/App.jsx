@@ -60,8 +60,14 @@ function App() {
       const newParcelles = parcellesRes.results || parcellesRes
       const newZones = zonesRes.results || zonesRes
       
-      // Extraire les analyses depuis les zones (plus léger)
-      const newAnalyses = newZones.flatMap(zone => zone.analyses_parcelles || [])
+      // Extraire les analyses depuis les zones (plus léger) et ajouter l'ID de zone
+      const newAnalyses = newZones.flatMap(zone => 
+        (zone.analyses_parcelles || []).map(analyse => ({
+          ...analyse,
+          zone: zone.id,
+          zone_id: zone.id
+        }))
+      )
       
       setAnalyses(newAnalyses)
       setParcelles(newParcelles)

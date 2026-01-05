@@ -1272,8 +1272,16 @@ class TelepacService:
         
         return resultats
     
-    def chercher_parcelles_api(self, zone, annee=None):
-        """Cherche les parcelles RPG via l'API Carto IGN (publique)"""
+    def chercher_parcelles_api(self, zone, annee=None, page_size=1000, max_pages=None):
+        """
+        Cherche les parcelles RPG via l'API Carto IGN (publique) avec pagination
+        
+        Args:
+            zone: ZoneAnalyse
+            annee: Année de recherche (optionnel)
+            page_size: Nombre de résultats par page (défaut: 1000)
+            max_pages: Nombre maximum de pages à récupérer (None = toutes)
+        """
         try:
             # L'API Carto utilise une requête POST avec geom et annee dans le body
             # Format attendu : géométrie GeoJSON en WGS84
@@ -1294,66 +1302,127 @@ class TelepacService:
                 'Content-Type': 'application/json'
             }
             
-            response = requests.post(
-                self.api_base_url,
-                json=body,
-                headers=headers,
-                timeout=30
-            )
+            all_resultats = []
+            page = 1
+            has_more = True
             
-            if response.status_code == 200:
-                data = response.json()
-                # L'API Carto retourne un FeatureCollection GeoJSON
-                features = data.get('features', [])
+            while has_more:
+                # Ajouter les paramètres de pagination à l'URL
+                url = f"{self.api_base_url}?page={page}&limit={page_size}"
                 
-                resultats = []
-                for feature in features:
-                    props = feature.get('properties', {})
-                    geom = feature.get('geometry')
+                response = requests.post(
+                    url,
+                    json=body,
+                    headers=headers,
+                    timeout=60  # Timeout augmenté pour les grandes zones
+                )
+                
+                if response.status_code == 200:
+                    data = response.json()
+                    # L'API Carto retourne un FeatureCollection GeoJSON
+                    features = data.get('features', [])
                     
-                    # Calculer la surface d'intersection
-                    if geom:
-                        try:
-                            feature_geom = GEOSGeometry(json.dumps(geom))
-                            intersection = zone.geometry.intersection(feature_geom)
-                            surface_intersection = intersection.area if intersection else 0
-                            surface_zone = zone.geometry.area
-                            pourcentage = (surface_intersection / surface_zone * 100) if surface_zone > 0 else 0
-                        except:
+                    if not features:
+                        has_more = False
+                        break
+                    
+                    for feature in features:
+                        props = feature.get('properties', {})
+                        geom = feature.get('geometry')
+                        
+                        # Calculer la surface d'intersection
+                        if geom:
+                            try:
+                                feature_geom = GEOSGeometry(json.dumps(geom))
+                                # Valider et corriger la géométrie si nécessaire
+                                if not feature_geom.valid:
+                                    try:
+                                        feature_geom = feature_geom.buffer(0)  # Corriger les géométries invalides
+                                    except Exception:
+                                        # Si la correction échoue, ignorer cette parcelle
+                                        continue
+                                
+                                if feature_geom.valid:
+                                    try:
+                                        intersection = zone.geometry.intersection(feature_geom)
+                                        # Vérifier que l'intersection est valide
+                                        if intersection and hasattr(intersection, 'valid') and intersection.valid:
+                                            surface_intersection = intersection.area
+                                        else:
+                                            surface_intersection = 0
+                                        surface_zone = zone.geometry.area
+                                        pourcentage = (surface_intersection / surface_zone * 100) if surface_zone > 0 else 0
+                                    except Exception:
+                                        # Ignorer les erreurs TopologyException
+                                        surface_intersection = 0
+                                        pourcentage = 0
+                                else:
+                                    surface_intersection = 0
+                                    pourcentage = 0
+                            except Exception as e:
+                                # Ignorer les erreurs de géométrie invalide (TopologyException)
+                                # Ne pas logger pour éviter le spam dans les logs
+                                surface_intersection = 0
+                                pourcentage = 0
+                        else:
                             surface_intersection = 0
                             pourcentage = 0
+                        
+                        # Extraire les propriétés selon le format de l'API Carto IGN
+                        id_parcel = props.get('id_parcel') or props.get('id_parcelle') or f"RPG_{len(all_resultats)}"
+                        code_cultu = props.get('code_cultu') or props.get('code_culture') or ''
+                        culture_d1 = props.get('culture_d1') or ''
+                        culture_d2 = props.get('culture_d2') or ''
+                        # Construire le libellé complet
+                        libelle_culture = ' '.join(filter(None, [culture_d1, culture_d2])) or code_cultu or 'Non spécifié'
+                        surf_parc = props.get('surf_parc') or props.get('surface') or 0.0
+                        
+                        annee_parcelle = annee or props.get('campagne') or props.get('annee')
+                        
+                        all_resultats.append({
+                            'code_parcelle': id_parcel,
+                            'annee': annee_parcelle,
+                            'code_culture': code_cultu,
+                            'libelle_culture': libelle_culture,
+                            'surface_parcelle': surf_parc,
+                            'surface_intersection': surface_intersection,
+                            'pourcentage_couverture': round(pourcentage, 2),
+                            'source': 'api_ign',
+                            'geometry': geom,  # Ajouter la géométrie pour l'affichage
+                            'properties_completes': props  # Garder toutes les propriétés pour référence
+                        })
+                    
+                    # Vérifier s'il y a plus de résultats
+                    # L'API peut retourner un champ 'total' ou 'count' pour indiquer le nombre total
+                    total_count = data.get('total') or data.get('count')
+                    if total_count:
+                        if len(all_resultats) >= total_count:
+                            has_more = False
+                        elif len(features) < page_size:
+                            has_more = False
+                        else:
+                            has_more = True
                     else:
-                        surface_intersection = 0
-                        pourcentage = 0
+                        # Si pas d'info sur le total, continuer tant qu'on reçoit page_size résultats
+                        has_more = len(features) == page_size
                     
-                    # Extraire les propriétés selon le format de l'API Carto IGN
-                    id_parcel = props.get('id_parcel') or props.get('id_parcelle') or f"RPG_{len(resultats)}"
-                    code_cultu = props.get('code_cultu') or props.get('code_culture') or ''
-                    culture_d1 = props.get('culture_d1') or ''
-                    culture_d2 = props.get('culture_d2') or ''
-                    # Construire le libellé complet
-                    libelle_culture = ' '.join(filter(None, [culture_d1, culture_d2])) or code_cultu or 'Non spécifié'
-                    surf_parc = props.get('surf_parc') or props.get('surface') or 0.0
+                    # Vérifier la limite de pages
+                    if max_pages and page >= max_pages:
+                        has_more = False
                     
-                    annee_parcelle = annee or props.get('campagne') or props.get('annee')
+                    page += 1
+                    print(f"📄 Page {page - 1} récupérée: {len(features)} parcelles (total: {len(all_resultats)})")
                     
-                    resultats.append({
-                        'code_parcelle': id_parcel,
-                        'annee': annee_parcelle,
-                        'code_culture': code_cultu,
-                        'libelle_culture': libelle_culture,
-                        'surface_parcelle': surf_parc,
-                        'surface_intersection': surface_intersection,
-                        'pourcentage_couverture': round(pourcentage, 2),
-                        'source': 'api_ign',
-                        'geometry': geom,  # Ajouter la géométrie pour l'affichage
-                        'properties_completes': props  # Garder toutes les propriétés pour référence
-                    })
-                
-                return resultats
-            else:
-                print(f"Erreur API Carto IGN: {response.status_code} - {response.text}")
-                return []
+                elif response.status_code == 400:
+                    # Erreur de requête, arrêter
+                    print(f"Erreur API Carto IGN (400): {response.text}")
+                    has_more = False
+                else:
+                    print(f"Erreur API Carto IGN: {response.status_code} - {response.text}")
+                    has_more = False
+            
+            print(f"✅ Total parcelles récupérées: {len(all_resultats)}")
+            return all_resultats
                 
         except Exception as e:
             print(f"Erreur lors de l'appel à l'API Carto IGN: {e}")
@@ -2324,10 +2393,10 @@ class CultureIdentificationService:
                 
                 # Vérifier si la parcelle intersecte le bbox de la tuile
                 tile_bounds = src.bounds
-                tile_bbox = GEOSGeometry.from_bbox([
+                tile_bbox = Polygon.from_bbox([
                     tile_bounds.left, tile_bounds.bottom,
                     tile_bounds.right, tile_bounds.top
-                ], srid=4326)
+                ])
                 
                 # Vérifier l'intersection
                 if not parcelle_geom.intersects(tile_bbox):
@@ -2575,6 +2644,7 @@ class CultureIdentificationService:
                             
                             tuile_path = tile_service.get_tile_path(tile_id, annee, tile_date, resolution=resolution)
                             if tuile_path and os.path.exists(tuile_path):
+                                # Utiliser le module os importé au niveau du fichier
                                 tuiles_existantes.append({
                                     'date': tile_date,
                                     'tuile_path': tuile_path
@@ -2702,7 +2772,7 @@ class CultureIdentificationService:
         print(f"Images disponibles (sans filtre nuage, ordre décroissant): {len(images_disponibles)}")
         
         bandes_telechargees = []
-        import os
+        # os est déjà importé au niveau du module, pas besoin de réimporter
         from django.conf import settings
         
         # Si aucune image trouvée via le catalog, utiliser une méthode alternative

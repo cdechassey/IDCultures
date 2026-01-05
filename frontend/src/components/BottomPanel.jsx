@@ -17,9 +17,11 @@ const BottomPanel = ({
   loading,
   error
 }) => {
+  const [activeTab, setActiveTab] = useState('zones')
   const [expandedZones, setExpandedZones] = useState({})
   const [analyzingZones, setAnalyzingZones] = useState({})
   const [deletingZones, setDeletingZones] = useState({})
+  const [expandedAnalyses, setExpandedAnalyses] = useState({})
 
   const toggleZone = (zoneId) => {
     setExpandedZones(prev => ({
@@ -104,11 +106,36 @@ const BottomPanel = ({
     }
   }
 
+  const toggleAnalyse = (analyseId) => {
+    setExpandedAnalyses(prev => ({
+      ...prev,
+      [analyseId]: !prev[analyseId]
+    }))
+  }
+
   return (
     <div className="bottom-panel">
       <div className="bottom-panel-header">
-        <h2>Zones d'analyse</h2>
-        <span className="zones-count">{zones.length} zone(s)</span>
+        <div className="tabs">
+          <button
+            className={activeTab === 'zones' ? 'active' : ''}
+            onClick={() => setActiveTab('zones')}
+          >
+            Zones ({zones.length})
+          </button>
+          <button
+            className={activeTab === 'analyses' ? 'active' : ''}
+            onClick={() => setActiveTab('analyses')}
+          >
+            Analyses ({analyses.length})
+          </button>
+          <button
+            className={activeTab === 'parcelles' ? 'active' : ''}
+            onClick={() => setActiveTab('parcelles')}
+          >
+            Parcelles ({parcelles.length})
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -117,7 +144,8 @@ const BottomPanel = ({
         </div>
       )}
 
-      <div className="zones-container">
+      {activeTab === 'zones' && (
+        <div className="zones-container">
         {zones.length === 0 ? (
           <div className="empty-message">
             Aucune zone d'analyse. Dessinez une zone sur la carte pour commencer.
@@ -258,7 +286,106 @@ const BottomPanel = ({
             )
           })
         )}
-      </div>
+        </div>
+      )}
+
+      {activeTab === 'analyses' && (
+        <div className="analyses-container">
+          {analyses.length === 0 ? (
+            <div className="empty-message">
+              Aucune analyse disponible
+            </div>
+          ) : (
+            <div className="items-list">
+              {analyses.map(analyse => (
+                <div
+                  key={analyse.id}
+                  className={`item-card ${selectedAnalyse?.id === analyse.id ? 'selected' : ''}`}
+                  onClick={() => onAnalyseSelect && onAnalyseSelect(analyse)}
+                >
+                  <div className="item-header">
+                    <div className="item-title">
+                      <button
+                        className="expand-btn-small"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          toggleAnalyse(analyse.id)
+                        }}
+                      >
+                        {expandedAnalyses[analyse.id] ? '▼' : '▶'}
+                      </button>
+                      <strong>
+                        {analyse.parcelle?.code_parcelle || 'N/A'} - {analyse.annee}
+                      </strong>
+                    </div>
+                    {analyse.confiance && (
+                      <span className="confidence-badge">
+                        {(analyse.confiance * 100).toFixed(1)}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="item-info">
+                    <span>Culture: {analyse.libelle_culture || 'Non identifié'}</span>
+                    <span>Bandes: {analyse.bandes_count || analyse.bandes?.length || 0}</span>
+                    {analyse.zone && (
+                      <span>Zone: {(() => {
+                        const zoneId = typeof analyse.zone === 'object' ? analyse.zone.id : analyse.zone
+                        const zone = zones.find(z => z.id === zoneId)
+                        return zone ? (zone.nom || `Zone ${zone.id}`) : `Zone ${zoneId}`
+                      })()}</span>
+                    )}
+                  </div>
+                  {expandedAnalyses[analyse.id] && (
+                    <div className="expanded-content">
+                      {(analyse.bandes_count >= 3 || (analyse.bandes && analyse.bandes.length >= 3)) && (
+                        <button
+                          className="ml-btn-small"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onMLPrediction && onMLPrediction(analyse.id)
+                          }}
+                          disabled={loading}
+                        >
+                          🧠 Lancer prédiction ML
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'parcelles' && (
+        <div className="parcelles-container">
+          {parcelles.length === 0 ? (
+            <div className="empty-message">
+              Aucune parcelle disponible
+            </div>
+          ) : (
+            <div className="items-list">
+              {parcelles.map(parcelle => (
+                <div
+                  key={parcelle.id}
+                  className={`item-card ${selectedParcelle?.id === parcelle.id ? 'selected' : ''}`}
+                  onClick={() => onParcelleSelect && onParcelleSelect(parcelle)}
+                >
+                  <div className="item-header">
+                    <strong>{parcelle.code_parcelle}</strong>
+                  </div>
+                  <div className="item-info">
+                    <span>Année: {parcelle.annee}</span>
+                    <span>Culture: {parcelle.libelle_culture}</span>
+                    <span>Surface: {parcelle.surface?.toFixed(2) || 'N/A'} ha</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
